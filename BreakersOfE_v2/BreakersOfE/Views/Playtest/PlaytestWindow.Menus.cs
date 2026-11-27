@@ -123,10 +123,19 @@ namespace BreakersOfE.Views.Playtest
 
         private static readonly string[] CommonCounters = { "+1/+1", "-1/-1", "Loyalty" };
 
+        /// <summary>The counter + and − mean for this card: loyalty on a planeswalker that isn't a creature, else +1/+1.</summary>
+        private static string MainCounter(GameCard c) =>
+            !c.IsCreatureNow && c.TypeNow.Contains("Planeswalker", StringComparison.OrdinalIgnoreCase) ? "Loyalty" : "+1/+1";
+
         private MenuItem CountersMenu(GameCard c)
         {
             var mi = new MenuItem { Header = "Counters" };
-            foreach (var kind in CommonCounters.Concat(c.Counters.Keys.Where(k => !CommonCounters.Contains(k, StringComparer.OrdinalIgnoreCase))))
+            // A planeswalker (not a creature): loyalty, not +1/+1 or -1/-1; a creature: +1/+1 and -1/-1, and loyalty only when it has some.
+            bool walker = MainCounter(c) == "Loyalty";
+            var common = walker ? new[] { "Loyalty" }
+                       : c.TypeNow.Contains("Planeswalker", StringComparison.OrdinalIgnoreCase) ? CommonCounters
+                       : new[] { "+1/+1", "-1/-1" };
+            foreach (var kind in common.Concat(c.Counters.Keys.Where(k => !common.Contains(k, StringComparer.OrdinalIgnoreCase))))
             {
                 int has = c.Counters.GetValueOrDefault(kind);
                 mi.Items.Add(Item($"Add {kind}", () => _game.AddCounters(c, kind, 1), kind == "+1/+1" ? "+" : ""));
@@ -201,6 +210,8 @@ namespace BreakersOfE.Views.Playtest
             var seat = whose ?? Me;
             var list = seat.ZoneList(zone);
             if (list.Count == 0) return;
+            if (zone == Zone.Library && topOnly == 0 && _game.SearchStoppedBy(seat) is { } stopper)
+                _game.Note($"{stopper.ShownName} is out: spells and abilities can't make {seat.Name} search {(seat.IsYou ? "your" : "their")} library (looking by hand is your call).");
             if (seat.Index == Me.Index)
             {
                 new ZoneBrowserWindow(this, _game, Me, zone, topOnly, c => Picture(c), c => PlayCard(c), c => { _hoverId = c.Id; ShowInPanel(c); })
@@ -211,7 +222,7 @@ namespace BreakersOfE.Views.Playtest
             }
             // Theirs: a card goes to its owner's zones (onto their side of the table).
             new ZoneBrowserWindow(this, _game, seat, zone, topOnly, c => Picture(c),
-                                  c => _game.Move(c, Zone.Battlefield, Place.Top, 0.3, 0.1), c => ShowInPanel(c))
+                                  c => { if (zone != Zone.Hand) _game.Move(c, Zone.Battlefield, Place.Top, 0.3, 0.1); }, c => ShowInPanel(c))   // their hand: to look at
             {
                 Whose = seat.Whose,
             }.Show();
@@ -255,7 +266,7 @@ namespace BreakersOfE.Views.Playtest
             _game.Undo();
             if (_discardDown > 0)
             {
-                _discardDown = S.MaxHandSize > 0 ? Math.Max(0, Me.Hand.Count - S.MaxHandSize) : 0;
+                _discardDown = S.MaxHandSize > 0 && !Me.NoMaxHandSize ? Math.Max(0, Me.Hand.Count - S.MaxHandSize) : 0;   // an emblem may say there's none
                 Render();
             }
         }
@@ -425,8 +436,8 @@ namespace BreakersOfE.Views.Playtest
                 case Key.G when card != null && where != Zone.Graveyard && (where != Zone.Library || topCard): _game.Move(card, Zone.Graveyard); break;
                 case Key.E when card != null && where != Zone.Exile && (where != Zone.Library || topCard): _game.Move(card, Zone.Exile); break;
                 case Key.H when card != null && where != Zone.Hand && (where != Zone.Library || topCard): _game.Move(card, Zone.Hand); break;
-                case Key.OemPlus or Key.Add when onField: _game.AddCounters(card!, "+1/+1", 1); break;
-                case Key.OemMinus or Key.Subtract when onField: _game.AddCounters(card!, "+1/+1", -1); break;
+                case Key.OemPlus or Key.Add when onField: _game.AddCounters(card!, MainCounter(card!), 1); break;
+                case Key.OemMinus or Key.Subtract when onField: _game.AddCounters(card!, MainCounter(card!), -1); break;
                 default: handled = false; break;
             }
             if (handled) e.Handled = true;

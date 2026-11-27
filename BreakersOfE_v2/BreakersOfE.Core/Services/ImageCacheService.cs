@@ -125,6 +125,98 @@ namespace BreakersOfE.Services
             return n;
         }
 
+        // ── Pictures in another language ─────────────────────────────────
+        // A Japanese (or German, Korean …) copy shows that language's printing: Scryfall has most of them
+        // (api.scryfall.com/cards/{set}/{number}/{lang}). Always kept on disk (they're your cards), as
+        // CardImages\{ScryfallId}_{lang}.jpg (and _back for a second face); "none" remembered as a small
+        // .none file so Scryfall isn't asked again. Offline or not there: the English picture.
+        private static readonly HttpClient _api = CreateApiClient();
+        private static readonly SemaphoreSlim _apiGate = new(1);              // Scryfall asks for 10 requests a second at most
+        private static readonly ConcurrentDictionary<string, Lazy<Task<bool>>> _langLookups = new();
+
+        private static HttpClient CreateApiClient()
+        {
+            var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            http.DefaultRequestHeaders.Add("User-Agent", "BreakersOfE/2.0");
+            http.DefaultRequestHeaders.Add("Accept", "application/json");
+            return http;
+        }
+
+        private static string LangPath(string sid, string code, bool back) =>
+            Path.Combine(AppFolderService.CardImagesFolder, $"{sid}_{code}{(back ? "_back" : "")}.jpg");
+
+        /// <summary>
+        /// The picture of this printing in <paramref name="language"/> (front, or <paramref name="back"/> face), or null:
+        /// English, unknown, not on Scryfall, or offline (then the caller shows the English one).
+        /// </summary>
+        public static async Task<BitmapImage?> GetLanguagePictureAsync(string? scryfallId, string? setCode, string? number, string? language,
+                                                                       bool back = false, int decodePixelWidth = 0)
+        {
+            string code = BreakersOfE.Models.CardLanguage.ScryfallCode(language);
+            if (code.Length == 0 || string.IsNullOrWhiteSpace(scryfallId) || scryfallId.Contains('+') ||
+                string.IsNullOrWhiteSpace(setCode) || string.IsNullOrWhiteSpace(number)) return null;
+            try
+            {
+                string path = LangPath(scryfallId, code, back);
+                if (!File.Exists(path))
+                {
+                    string none = Path.Combine(AppFolderService.CardImagesFolder, $"{scryfallId}_{code}.none");
+                    // "Not printed in that language" is asked again after 30 days (Scryfall adds pictures over time).
+                    if (File.Exists(none) && DateTime.UtcNow - File.GetLastWriteTimeUtc(none) < TimeSpan.FromDays(30)) return null;
+                    string key = scryfallId + "_" + code;
+                    var shared = _langLookups.GetOrAdd(key, _ => new Lazy<Task<bool>>(() => LookUpLanguageAsync(scryfallId, setCode, number, code)));
+                    try { await shared.Value.ConfigureAwait(false); }
+                    finally { _langLookups.TryRemove(new KeyValuePair<string, Lazy<Task<bool>>>(key, shared)); }
+                    if (!File.Exists(path)) return null;
+                }
+                return await Task.Run(() => LoadBitmap(path, decodePixelWidth)).ConfigureAwait(false);
+            }
+            catch { return null; }
+        }
+
+        /// <summary>Ask Scryfall for the printing in that language and keep its picture(s). False when it couldn't (offline: try again later).</summary>
+        private static async Task<bool> LookUpLanguageAsync(string sid, string setCode, string number, string code)
+        {
+            string url = $"https://api.scryfall.com/cards/{Uri.EscapeDataString(setCode.ToLowerInvariant())}/{Uri.EscapeDataString(number)}/{code}";
+            string json;
+            await _apiGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                using var resp = await _api.GetAsync(url).ConfigureAwait(false);
+                if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
+                {
+                    // Not printed in that language: remember, so it isn't asked again.
+                    await File.WriteAllTextAsync(Path.Combine(AppFolderService.CardImagesFolder, $"{sid}_{code}.none"), url).ConfigureAwait(false);
+                    return true;
+                }
+                if (!resp.IsSuccessStatusCode) return false;
+                json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+            }
+            catch { return false; }
+            finally
+            {
+                await Task.Delay(100).ConfigureAwait(false);                  // Scryfall's pace
+                _apiGate.Release();
+            }
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                var root = doc.RootElement;
+                static string? Normal(System.Text.Json.JsonElement e) =>
+                    e.TryGetProperty("image_uris", out var iu) && iu.TryGetProperty("normal", out var n) ? n.GetString() : null;
+                string? front = Normal(root), backUrl = null;
+                if (root.TryGetProperty("card_faces", out var faces) && faces.ValueKind == System.Text.Json.JsonValueKind.Array && faces.GetArrayLength() > 1)
+                {
+                    front ??= Normal(faces[0]);
+                    backUrl = Normal(faces[1]);
+                }
+                if (front != null) await DownloadAsync(front, LangPath(sid, code, false)).ConfigureAwait(false);
+                if (backUrl != null) await DownloadAsync(backUrl, LangPath(sid, code, true)).ConfigureAwait(false);
+                return front != null;
+            }
+            catch { return false; }
+        }
+
         public static string CachePathFor(string scryfallId) =>
             Path.Combine(AppFolderService.CardImagesFolder, $"{scryfallId}.jpg");
 

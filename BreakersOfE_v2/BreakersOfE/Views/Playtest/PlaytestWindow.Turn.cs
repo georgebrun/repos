@@ -76,10 +76,54 @@ namespace BreakersOfE.Views.Playtest
         /// <summary>The "at the beginning of …" lines for the steps just entered (reminders only: your call).</summary>
         private void ShowReminders()
         {
-            _reminders = S.ShowReminders ? Reminders.For(Me, _game.LastPassed) : new List<Reminder>();
+            if (_game.SuspendReady.Count > 0) Dispatcher.BeginInvoke(new Action(AskSuspended), System.Windows.Threading.DispatcherPriority.Background);
+            if (_game.EndStepDue.Count > 0) Dispatcher.BeginInvoke(new Action(AskEndStep), System.Windows.Threading.DispatcherPriority.Background);
+            _reminders = S.ShowReminders ? Reminders.For(_game.Seats, _game.ActiveSeat, _game.LastPassed) : new List<Reminder>();
             foreach (var r in _reminders)
                 _game.Note($"Reminder ({Game.PhaseName(r.Phase)}): {r.Card.ShownName}: {r.Text}");
             RenderReminders();
+        }
+
+        /// <summary>
+        /// Suspend: the last time counter came off in the upkeep. Each card asks: cast it now without paying its mana cost
+        /// (onto the stack, resolved as usual), or leave it in exile.
+        /// </summary>
+        private void AskSuspended()
+        {
+            var ready = _game.SuspendReady.ToList();
+            _game.SuspendReady.Clear();
+            foreach (var id in ready)
+            {
+                if (_game.FindAny(id) is not { } c || _game.Seats[c.Seat].ZoneOf(c) != Zone.Exile) continue;
+                bool creature = c.Card.TypeLine.Contains("Creature", StringComparison.OrdinalIgnoreCase);
+                // You must cast it if you can (any X is 0). Only when it can't be cast (no legal target) does it stay, no longer suspended.
+                var r = MessageBox.Show(this,
+                    $"Suspend: the last time counter came off {c.ShownName}. It's cast now, without paying its mana cost" +
+                    (creature ? " (a creature cast this way has haste)" : "") + "; any X is 0.\n\n" +
+                    "OK: cast it (it goes on the stack; resolve it as usual).\nCancel: only if it can't be cast (no legal target): it stays in exile, no longer suspended.",
+                    $"Suspend — casting {c.ShownName}", MessageBoxButton.OKCancel, MessageBoxImage.Information);
+                if (r != MessageBoxResult.OK) { _game.Note($"{c.ShownName} couldn't be cast: it stays in exile, no longer suspended."); continue; }
+                _game.Move(c, Zone.Stack);
+                if (creature && _game.FindAny(c.Id) is { } cast && !cast.TempKeywords.Contains("Haste")) cast.TempKeywords.Add("Haste");
+            }
+            Render();
+        }
+
+        /// <summary>"At the beginning of the next end step, sacrifice it": asked now, Yes does it.</summary>
+        private void AskEndStep()
+        {
+            var due = _game.EndStepDue.ToList();
+            _game.EndStepDue.Clear();
+            foreach (var (id, verb, source) in due)
+            {
+                if (_game.FindAny(id) is not { } c || _game.Seats[c.Seat].ZoneOf(c) != Zone.Battlefield) continue;
+                string Verb = verb == "exile" ? "Exile" : "Sacrifice";
+                // Not optional: the card says to (Undo takes it back if you must).
+                MessageBox.Show(this, $"End step: {source} says to {verb} {c.ShownName} now.\n\nOK: {verb} it.",
+                                $"End step — {Verb} {c.ShownName}", MessageBoxButton.OK, MessageBoxImage.Information);
+                _game.Move(c, verb == "exile" ? Zone.Exile : Zone.Graveyard);
+            }
+            Render();
         }
 
         private void RenderReminders()
@@ -94,6 +138,24 @@ namespace BreakersOfE.Views.Playtest
                 x.Click += (_, _) => { _reminders.Remove(rem); RenderReminders(); };
                 DockPanel.SetDock(x, Dock.Right);
                 row.Children.Add(x);
+                // One the table can carry out ("…, you may create Boo, a legendary 1/1 red Hamster"): Do it.
+                if ((rem.Card.Seat == _game.ActiveSeat || rem.Card.Seat == Me.Index) && Reminders.Doable(rem) is { } doIt)
+                {
+                    var go = new Button
+                    {
+                        Content = "▶ Do it", Padding = new Thickness(12, 2, 12, 3), FontSize = 12.5, FontWeight = FontWeights.Bold, Margin = new Thickness(8, 0, 0, 0),
+                        ToolTip = doIt.EffectText, Focusable = false, Foreground = Brushes.White,
+                        Background = new SolidColorBrush(Color.FromRgb(0x25, 0x63, 0xEB)), BorderBrush = Brushes.White, Cursor = Cursors.Hand,
+                    };
+                    go.Click += (_, _) =>
+                    {
+                        _reminders.Remove(rem);
+                        RenderReminders();
+                        if (_game.FindAny(rem.Card.Id) is { } live) UseAbility(live, doIt);
+                    };
+                    DockPanel.SetDock(go, Dock.Right);
+                    row.Children.Add(go);
+                }
                 var text = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Brushes.White, Cursor = Cursors.Hand, FontSize = 12.5 };
                 text.Inlines.Add(new System.Windows.Documents.Run($"{Game.PhaseName(r.Phase)} · {r.Card.ShownName}: ") { FontWeight = FontWeights.SemiBold });
                 text.Inlines.Add(new System.Windows.Documents.Run(r.Text));
@@ -279,8 +341,26 @@ namespace BreakersOfE.Views.Playtest
         /// <summary>When the table closes: keep an unfinished game for next time (⚙ Table can switch this off).</summary>
         private void KeepGameOnClose()
         {
+            SaveTestLog();
             if (!S.KeepGames) return;
             if (_game.HasMoves) SavedGames.Save(_deck, _game);
+        }
+
+        /// <summary>
+        /// Test log on: the game's whole log, saved as "Playtest Logs\{deck} {date time}.txt" in the data folder when the
+        /// table closes (to send for checking). Quiet if it can't be written.
+        /// </summary>
+        private void SaveTestLog()
+        {
+            if (!S.TestLog || _game.Log.Count == 0) return;
+            try
+            {
+                string folder = System.IO.Path.Combine(BreakersOfE.Services.AppFolderService.RootFolder, "Playtest Logs");
+                System.IO.Directory.CreateDirectory(folder);
+                string name = BreakersOfE.Services.AppFolderService.SafeFileName($"{_deck.Name} {DateTime.Now:yyyy-MM-dd HHmm}") + ".txt";
+                System.IO.File.WriteAllLines(System.IO.Path.Combine(folder, name), _game.Log);
+            }
+            catch { /* the log is a help, not the game */ }
         }
 
         /// <summary>Opening the table: a game left last time? Carry on, or start fresh.</summary>

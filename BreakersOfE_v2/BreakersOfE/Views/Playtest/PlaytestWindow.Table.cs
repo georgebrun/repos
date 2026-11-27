@@ -25,14 +25,19 @@ namespace BreakersOfE.Views.Playtest
         /// <summary>A standard playmat: 24 × 14 inches.</summary>
         private const double MatAspect = 24.0 / 14.0;
 
-        /// <summary>Size the mat to the room it has, at playmat proportions, centered.</summary>
+        /// <summary>
+        /// The battlefield is the whole of your part of the table; the playmat fills it edge to edge (cropped to fit,
+        /// never stretched: Fit… picks which part of the picture shows).
+        /// </summary>
         private void LayoutMat()
         {
-            double w = Math.Max(100, FieldArea.ActualWidth - 16), h = Math.Max(60, FieldArea.ActualHeight - 16);
-            double mw = Math.Min(w, h * MatAspect);
-            MatBox.Width = mw;
-            MatBox.Height = mw / MatAspect;
+            MatBox.Width = Math.Max(100, FieldArea.ActualWidth - 16);
+            MatBox.Height = Math.Max(60, FieldArea.ActualHeight - 16);
         }
+
+        /// <summary>A mat box's shape (width ÷ height), or a playmat's when it hasn't been sized yet.</summary>
+        private static double AspectOf(FrameworkElement box) =>
+            box.Height > 1 && !double.IsNaN(box.Height) && !double.IsNaN(box.Width) ? box.Width / box.Height : MatAspect;
 
         // ── Your badge ───────────────────────────────────────────────────
         /// <summary>What the badge shows now (path and framing), so the picture is loaded once.</summary>

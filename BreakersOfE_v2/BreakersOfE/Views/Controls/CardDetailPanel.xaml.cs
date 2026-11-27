@@ -100,7 +100,8 @@ namespace BreakersOfE.Views.Controls
             var o = _others[_otherAt];
             int v = ++_picVersion;
             _ = Services.CardPictures.ShowAsync(DetailCardImage, CardDetailText.Get(o, "ScryfallId"),
-                CardDetailText.Get(o, "ImageNormalUrl"), CardDetailText.Get(o, "LocalImagePath"), () => v == _picVersion);
+                CardDetailText.Get(o, "ImageNormalUrl"), CardDetailText.Get(o, "LocalImagePath"), () => v == _picVersion,
+                CardDetailText.Get(_card, "Language"), CardDetailText.Get(o, "SetCode"), CardDetailText.Get(o, "CollectorNumber"));   // a Japanese token's other side in Japanese too
             var face = CardDetailText.Face(o, -1);
             DetailName.Text = face.Name + CardDetailText.OtherSideName(_card, secondSide: true);
             DetailType.Text = face.TypeLine;
@@ -154,8 +155,10 @@ namespace BreakersOfE.Views.Controls
         {
             int v = ++_picVersion;
             _ = back
-                ? Services.CardPictures.ShowAsync(DetailCardImage, null, Get("ImageBackUrl"), Get("LocalImageBackPath"), () => v == _picVersion)
-                : Services.CardPictures.ShowAsync(DetailCardImage, Get("ScryfallId"), Get("ImageNormalUrl"), Get("LocalImagePath"), () => v == _picVersion);
+                ? Services.CardPictures.ShowAsync(DetailCardImage, null, Get("ImageBackUrl"), Get("LocalImageBackPath"), () => v == _picVersion,
+                                                  Get("Language"), Get("SetCode"), Get("CollectorNumber"), Get("ScryfallId"), back: true)
+                : Services.CardPictures.ShowAsync(DetailCardImage, Get("ScryfallId"), Get("ImageNormalUrl"), Get("LocalImagePath"), () => v == _picVersion,
+                                                  Get("Language"), Get("SetCode"), Get("CollectorNumber"));   // a Japanese copy: its Japanese picture
         }
 
         private void BtnShowBackFace_Click(object sender, RoutedEventArgs e)

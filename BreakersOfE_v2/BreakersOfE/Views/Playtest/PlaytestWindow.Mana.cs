@@ -90,7 +90,7 @@ namespace BreakersOfE.Views.Playtest
             if (c.Tapped) return null;
             var options = Mana(c);
             if (options.Count == 0) return null;
-            bool sick = Keywords.IsSick(c, _game.Turn, Keywords.For(c, Me, _game.Seats));
+            bool sick = Keywords.IsSick(c, _game.Turn, Keywords.For(c, _game.Seats[c.Seat], _game.Seats, _game.ActiveSeat));
             var mi = new MenuItem { Header = sick ? "Tap for Mana (summoning sick: not until your next turn)" : "Tap for Mana" };
             foreach (var o in options)
             {
@@ -114,7 +114,7 @@ namespace BreakersOfE.Views.Playtest
         };
 
         /// <summary>One mana symbol: a colored circle with its letter (or a count).</summary>
-        private static FrameworkElement Pip(string m, double size, string? text = null)
+        internal static FrameworkElement Pip(string m, double size, string? text = null)
         {
             var (fill, ink) = ManaColor(m);
             return new Border
@@ -131,7 +131,7 @@ namespace BreakersOfE.Views.Playtest
         }
 
         /// <summary>Symbols in a row (for a menu's icon): "GG" → two green circles.</summary>
-        private static FrameworkElement Pips(string mana, double size)
+        internal static FrameworkElement Pips(string mana, double size)
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal };
             foreach (char ch in mana.Take(4)) row.Children.Add(Pip(ch.ToString(), size));

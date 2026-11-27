@@ -60,6 +60,15 @@ namespace BreakersOfE.Views.Playtest
             {
                 if (c == null || _pendingAbility is not { } pa) { _pendingAbility = null; _spread = null; _firstTarget = 0; Render(); return; }
                 if (_spread != null) { AddSpreadTarget(c, target.Id); return; }                 // one of several targets
+                // A target the card can't have ("Exile target creature with power 3 or greater" and a 2/2): say so; your call.
+                bool secondClick = pa.Ability.NeedsTwoTargets && _firstTarget != 0;
+                if (pa.Ability.Effects.FirstOrDefault(e => e.On is EffectOn.Target or EffectOn.AnyTarget && e.Second == secondClick) is { } aimed &&
+                    pa.Ability.TargetMismatch(target, aimed, Me.Index, _game.Seats, _game.ActiveSeat) is { } why &&
+                    System.Windows.MessageBox.Show(this, $"{why}.\n\nTarget it anyway?", "Not a Legal Target?", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                {
+                    StartPick(c, PickKind.Ability);                                              // pick again
+                    return;
+                }
                 if (pa.Ability.NeedsTwoTargets && _firstTarget == 0)
                 {
                     _firstTarget = target.Id;                                                    // yours first, then the other one
@@ -109,11 +118,14 @@ namespace BreakersOfE.Views.Playtest
 
         /// <summary>Drawn with another card: attached to one that's on the battlefield, or merged under a mutated creature.</summary>
         private bool DrawnWithOther(GameCard c) =>
-            c.MergedInto != 0 || (c.AttachedTo != 0 && Me.Battlefield.Any(o => o.Id == c.AttachedTo));
+            c.MergedInto != 0 || (c.AttachedTo != 0 && SideOf(c).Battlefield.Any(o => o.Id == c.AttachedTo));
 
         /// <summary>What's attached to a card, in the order it was attached.</summary>
         private List<GameCard> AttachedTo(GameCard host) =>
-            Me.Battlefield.Where(o => o.AttachedTo == host.Id && o.MergedInto == 0).ToList();
+            SideOf(host).Battlefield.Where(o => o.AttachedTo == host.Id && o.MergedInto == 0).ToList();
+
+        /// <summary>The player a card sits with (its own side of the table).</summary>
+        private Seat SideOf(GameCard c) => c.Seat >= 0 && c.Seat < _game.Seats.Count ? _game.Seats[c.Seat] : Me;
 
         /// <summary>The battlefield card (drawn on its own) under a point, other than the one being dragged.</summary>
         private GameCard? CardAt(Point p, int except)
@@ -268,9 +280,12 @@ namespace BreakersOfE.Views.Playtest
             var pa = _pendingAbility;
             bool two = p.Kind == PickKind.Ability && pa?.Ability.NeedsTwoTargets == true;
             bool fights = two && pa!.Value.Ability.Effects.Any(e => e.Kind == EffectKind.Fight && e.What == "fight");
+            bool another = two && pa!.Value.Ability.Effects.Any(e => e.Second);              // "another target creature"
             MulliganTitle.Text = p.Kind == PickKind.Mutate ? $"Click the creature to mutate {c.FaceName(0)} onto."
                 : _spread != null ? $"{c.ShownName}: click target {_spread.Count + 1}" + (_spreadMax < 99 ? $" of up to {_spreadMax}" : "") +
-                                    (_spreadDivided ? $" ({_spreadLeft} damage left to divide)" : "") + "."
+                                    (_spreadDivided ? $" ({_spreadLeft} {_spreadWord} left to divide)" : "") + "."
+                : another && _firstTarget == 0 ? $"{c.ShownName}: click the first target ({pa!.Value.Ability.Effects.First(e => e.On is EffectOn.Target or EffectOn.AnyTarget && !e.Second).Text.Replace("~", c.ShownName)})."
+                : another ? $"{c.ShownName}: now click the other target ({pa!.Value.Ability.Effects.First(e => e.Second).Text.Replace("~", c.ShownName)})."
                 : two && _firstTarget == 0 ? $"{c.ShownName}: click your creature first."
                 : two ? $"{c.ShownName}: now click the creature it {(fights ? "fights" : "deals damage to")} (either side of the table)."
                 : p.Kind == PickKind.Ability ? $"Click the target for {c.ShownName}: {pa?.Ability.Label} (either side of the table)"

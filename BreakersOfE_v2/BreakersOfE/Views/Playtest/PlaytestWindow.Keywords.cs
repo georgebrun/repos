@@ -23,7 +23,7 @@ namespace BreakersOfE.Views.Playtest
 
         private void AddKeywordBadges(Grid grid, GameCard c, double w, double h)
         {
-            var keywords = Keywords.For(c, Me, _game.Seats);
+            var keywords = Keywords.For(c, _game.Seats[c.Seat], _game.Seats, _game.ActiveSeat);
             double size = Math.Max(8.5, w * 0.08);
             if (keywords.Count > 0)
             {

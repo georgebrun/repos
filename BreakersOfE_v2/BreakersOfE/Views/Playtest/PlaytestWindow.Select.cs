@@ -185,7 +185,12 @@ namespace BreakersOfE.Views.Playtest
                     else if (c.IsAura || c.IsEquipment) row.Children.Add(BarButton("Attach…", () => StartPick(c, PickKind.Attach), "Click the card to attach it to"));
                     if (c.HasBack) row.Children.Add(BarButton("Turn Over", () => _game.TurnOver(c), "T"));
                     if (c.CanFlip) row.Children.Add(BarButton("Flip", () => _game.Flip(c), "F"));
-                    row.Children.Add(BarButton("+1/+1", () => _game.AddCounters(c, "+1/+1", 1), "A +1/+1 counter (+); − takes one off"));
+                    if (MainCounter(c) == "Loyalty")
+                    {
+                        row.Children.Add(BarButton("Loyalty +1", () => _game.AddCounters(c, "Loyalty", 1), "One more loyalty (+)"));
+                        row.Children.Add(BarButton("Loyalty −1", () => _game.AddCounters(c, "Loyalty", -1), "One less loyalty (−)"));
+                    }
+                    else row.Children.Add(BarButton("+1/+1", () => _game.AddCounters(c, "+1/+1", 1), "A +1/+1 counter (+); − takes one off"));
                     AddAbilityButtons(row, c);
                     break;
                 case Zone.Command:
@@ -270,9 +275,9 @@ namespace BreakersOfE.Views.Playtest
         {
             try
             {
-                var pic = back
+                var pic = await LanguagePicture(card, back, 0) ?? (back
                     ? await ImageCacheService.GetPictureAsync(null, card.ImageBackUrl)
-                    : await ImageCacheService.GetPictureAsync(card.ScryfallId, card.ImageNormalUrl);
+                    : await ImageCacheService.GetPictureAsync(card.ScryfallId, card.ImageNormalUrl));
                 if (pic != null && version == _zoomVersion) img.Source = pic;
             }
             catch
@@ -332,7 +337,7 @@ namespace BreakersOfE.Views.Playtest
         private void AfterCleanup(Action next)
         {
             if (_discardDown > 0) return;                                // still choosing what to discard
-            if (S.MaxHandSize > 0 && Me.Hand.Count > S.MaxHandSize)
+            if (S.MaxHandSize > 0 && !Me.NoMaxHandSize && Me.Hand.Count > S.MaxHandSize)
             {
                 _discardDown = Me.Hand.Count - S.MaxHandSize;
                 _afterDiscard = next;

@@ -234,7 +234,16 @@
                     </Grid>
 
                     <!-- Your piles: library, graveyard, exile, command zone -->
-                    <StackPanel x:Name="PileRow" Grid.Column="2" Margin="4,10,10,10" VerticalAlignment="Bottom">
+                    <!-- Suspended cards sit to the left of your piles (only when there are some) -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Bottom">
+                            <Border x:Name="SuspendPile" Style="{StaticResource PileBox}" Margin="0,0,8,10" VerticalAlignment="Bottom" Visibility="Collapsed" Cursor="Hand" MouseLeftButtonUp="ExilePile_Click"
+                                    ToolTip="Suspended: in exile with time counters. One comes off at each of your upkeeps; when the last one does, the table asks to cast it. Click to look through your exile.">
+                                <StackPanel>
+                                    <StackPanel x:Name="SuspendSlot" Orientation="Horizontal" HorizontalAlignment="Center"/>
+                                    <TextBlock x:Name="SuspendText" Style="{StaticResource PileName}"/>
+                                </StackPanel>
+                            </Border>
+                    <StackPanel x:Name="PileRow" Margin="4,10,10,10" VerticalAlignment="Bottom">
                         <Border x:Name="CommandPile" Style="{StaticResource PileBox}" Margin="0,0,0,8"
                                 ToolTip="Command zone: drag your commander to the battlefield to cast it (the tax is counted). Drop it here to send it back.">
                             <StackPanel>
@@ -267,6 +276,7 @@
                             </StackPanel>
                         </Border>
                     </StackPanel>
+                    </StackPanel>
                 </Grid>
 
                 <!-- Your hand, held: fanned along the bottom edge; the card under the mouse lifts and grows -->
@@ -296,11 +306,14 @@
                                 </StackPanel>
                             </DockPanel>
                         </Border>
-                        <Border x:Name="ReminderBar" Background="#E0202A38" Padding="12,6" Visibility="Collapsed">
+                        <Border x:Name="ReminderBar" Background="#F0172A4A" BorderBrush="#FF3B82F6" BorderThickness="6,2,2,2" Padding="12,8" Visibility="Collapsed">
                             <DockPanel>
-                                <Button DockPanel.Dock="Right" Content="Done" Padding="10,3" Margin="8,0,0,0" VerticalAlignment="Top"
+                                <Button DockPanel.Dock="Right" Content="Done" Padding="12,4" Margin="8,0,0,0" VerticalAlignment="Top"
                                         Click="RemindersDone_Click" ToolTip="Put the reminders away (your call what to do with them)"/>
-                                <StackPanel x:Name="ReminderList"/>
+                                <StackPanel>
+                                    <TextBlock Text="⚑  REMINDER: SOMETHING TO DO" Foreground="#FF93C5FD" FontWeight="Bold" FontSize="12" Margin="0,0,0,4"/>
+                                    <StackPanel x:Name="ReminderList"/>
+                                </StackPanel>
                             </DockPanel>
                         </Border>
                         <Border x:Name="MulliganBar" Background="#E0302820" Padding="12,8" Visibility="Collapsed">

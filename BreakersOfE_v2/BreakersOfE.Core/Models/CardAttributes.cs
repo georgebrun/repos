@@ -89,5 +89,14 @@ namespace BreakersOfE.Models
                 _ => v,              // keep anything else as it was typed
             };
         }
+
+        /// <summary>Scryfall's code for a language ("Japanese" → "ja"); "" for English or one Scryfall doesn't have.</summary>
+        public static string ScryfallCode(string? language) => Normalize(language) switch
+        {
+            "Spanish" => "es", "French" => "fr", "German" => "de", "Italian" => "it", "Portuguese" => "pt",
+            "Japanese" => "ja", "Korean" => "ko", "Russian" => "ru", "Chinese Simplified" => "zhs", "Chinese Traditional" => "zht",
+            "Phyrexian" => "ph", "Hebrew" => "he", "Latin" => "la", "Ancient Greek" => "grc", "Arabic" => "ar", "Sanskrit" => "sa", "Quenya" => "qya",
+            _ => "",
+        };
     }
 }

@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 namespace BreakersOfE.Playtest
 {
     /// <summary>A card asking to be remembered at a step: "Phyrexian Arena: At the beginning of your upkeep, …".</summary>
-    public sealed record Reminder(GameCard Card, Phase Phase, string Text);
+    public sealed record Reminder(GameCard Card, Phase Phase, string Text, int X = -1);   // X: "that spell's mana value" (a cast trigger)
 
     /// <summary>
     /// "At the beginning of …" reminders, read from the cards' own rules
@@ -49,33 +49,158 @@ namespace BreakersOfE.Playtest
         /// <summary>
         /// The reminders for these steps: from the battlefield (face up), and
         /// from the graveyard when the line talks about the graveyard (Ichorid, Bloodghast …).
+        /// "Your upkeep" (and echo, fading …) only on the turn of the card's controller;
+        /// "each upkeep", "each end step" … on everyone's turn.
         /// </summary>
-        public static List<Reminder> For(Seat seat, IEnumerable<Phase> phases)
+        public static List<Reminder> For(IReadOnlyList<Seat> seats, int activeSeat, IEnumerable<Phase> phases)
         {
             var list = new List<Reminder>();
-            foreach (var p in phases.Distinct())
+            var steps = phases.Distinct().ToList();
+            foreach (var seat in seats)
             {
-                foreach (var c in seat.Battlefield.Where(c => !c.FaceDown))
-                    foreach (var line in Lines(c.ShownText, p))
-                        list.Add(new Reminder(c, p, line));
-                foreach (var c in seat.Graveyard)
-                    foreach (var line in Lines(c.ShownText, p).Where(l => l.Contains("graveyard", StringComparison.OrdinalIgnoreCase)))
-                        list.Add(new Reminder(c, p, line));
+                bool theirTurn = seat.Index == activeSeat;
+                foreach (var p in steps)
+                {
+                    foreach (var c in seat.Battlefield.Where(c => !c.FaceDown))
+                        foreach (var line in Lines(c.ShownText, p, theirTurn))
+                            list.Add(new Reminder(c, p, line));
+                    foreach (var c in seat.Graveyard)
+                        foreach (var line in Lines(c.ShownText, p, theirTurn).Where(l => l.Contains("graveyard", StringComparison.OrdinalIgnoreCase)))
+                            list.Add(new Reminder(c, p, line));
+                }
             }
             return list;
         }
 
-        /// <summary>The lines of a card's text that start something at this step (whole lines, as printed).</summary>
-        public static IEnumerable<string> Lines(string text, Phase p)
+        /// <summary>Phrases that only count on the controller's own turn (keywords like echo are "your upkeep" too).</summary>
+        private static bool OwnTurnOnly(string phrase) =>
+            phrase.Contains("your") || phrase is "cumulative upkeep" or "echo" or "vanishing" or "fading";
+
+        /// <summary>
+        /// The lines of a card's text that start something at this step (whole lines, as printed).
+        /// Not the controller's turn: only the lines for every player's step ("each upkeep").
+        /// </summary>
+        public static IEnumerable<string> Lines(string text, Phase p, bool controllersTurn = true)
         {
             if (string.IsNullOrWhiteSpace(text)) yield break;
             foreach (var raw in text.Replace("\r", "").Split('\n'))
             {
                 string line = raw.Trim();
                 string lower = line.ToLowerInvariant();
-                if (Phrases[p].Any(ph => StartsWord(lower, ph)))
+                // Not inside an activated ability's effect ("{B}, {T}, Sacrifice ~: … At the beginning of the next end step, sacrifice it":
+                // that's what the ability does when used, not a trigger of the card's own).
+                int colon = lower.IndexOf(':');
+                if (Phrases[p].Any(ph => (controllersTurn || !OwnTurnOnly(ph)) && StartsWord(lower, ph) &&
+                                         (colon < 0 || lower.IndexOf(ph, StringComparison.Ordinal) < colon)))
                     yield return line;
             }
+        }
+
+        // ── "When ~ enters, …" ───────────────────────────────────────────
+        /// <summary>The card's own "When ~ enters …" lines, for when it comes onto the battlefield.</summary>
+        public static List<Reminder> Enters(GameCard c, Phase now) =>
+            TextLines(c).Where(l => Regex.IsMatch(Abilities.Tilde(l, c.Card.Name), @"^When(?:ever)? ~ (?:enters|enters the battlefield|is turned face up)\b", RegexOptions.IgnoreCase))
+                        .Select(l => new Reminder(c, now, l)).ToList();
+
+        /// <summary>
+        /// A creature just dealt combat damage to a player: its controller's "Whenever a creature (you control) deals combat damage
+        /// to a player / one of your opponents / an opponent" lines, and the creature's own "Whenever ~ deals combat damage to a player".
+        /// </summary>
+        public static List<Reminder> CombatHit(Seat controller, GameCard attacker, Phase now)
+        {
+            var list = new List<Reminder>();
+            foreach (var c in controller.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0))
+                foreach (var line in TextLines(c))
+                {
+                    string l = Abilities.Tilde(line, c.Card.Name);
+                    bool any = Regex.IsMatch(l, @"^Whenever (?:a|another) (?:nontoken )?creature(?: you control)? deals combat damage to (?:a player|one of your opponents|an opponent)\b", RegexOptions.IgnoreCase);
+                    bool self = c.Id == attacker.Id && Regex.IsMatch(l, @"^Whenever ~ deals combat damage to (?:a player|an opponent)\b", RegexOptions.IgnoreCase);
+                    if (any || self) list.Add(new Reminder(c, now, line + (any ? $" ({attacker.ShownName})" : "")));
+                }
+            return list;
+        }
+
+        /// <summary>
+        /// A spell was just cast: its caster's permanents' "Whenever you cast a(n) … spell, …" lines that fit it
+        /// (instant or sorcery, creature, noncreature, any spell), with X = that spell's mana value.
+        /// </summary>
+        public static List<Reminder> Casts(Seat seat, GameCard spell, Phase now)
+        {
+            var list = new List<Reminder>();
+            string type = spell.FaceType(spell.BackUp ? 1 : 0);
+            bool Has(string w) => type.Contains(w, StringComparison.OrdinalIgnoreCase);
+            foreach (var c in seat.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && o.Id != spell.Id))
+                foreach (var line in TextLines(c))
+                {
+                    var m = Regex.Match(Abilities.Tilde(line, c.Card.Name), @"^(?:Magecraft — )?Whenever you cast (?:or copy )?(?:an? |your first )?(.*?)\s*spells?\b", RegexOptions.IgnoreCase);
+                    if (!m.Success) continue;
+                    string what = m.Groups[1].Value.Trim().ToLowerInvariant();
+                    bool fits = what switch
+                    {
+                        "" => true,
+                        "instant or sorcery" => Has("Instant") || Has("Sorcery"),
+                        "noncreature" => !Has("Creature"),
+                        "creature" => Has("Creature"),
+                        "artifact" => Has("Artifact"),
+                        "enchantment" => Has("Enchantment"),
+                        "instant" => Has("Instant"),
+                        "sorcery" => Has("Sorcery"),
+                        "multicolored" => System.Text.RegularExpressions.Regex.Matches(spell.Card.ManaCost ?? "", "[WUBRG]").Select(x => x.Value).Distinct().Count() > 1,
+                        _ => Abilities.Fits(spell, Abilities.FilterFor(what)),
+                    };
+                    if (fits) list.Add(new Reminder(c, now, line, (int)Math.Round(spell.Card.ManaValue)));
+                }
+            return list;
+        }
+
+        /// <summary>
+        /// A land just entered under this player's control: their permanents' "Whenever a land you control enters" and
+        /// "Landfall —" lines, raised only when an "if you control N or more lands" condition is met now.
+        /// </summary>
+        public static List<Reminder> LandEnters(Seat seat, Phase now)
+        {
+            var list = new List<Reminder>();
+            int lands = seat.Battlefield.Count(o => o.MergedInto == 0 && o.FaceType(o.BackUp ? 1 : 0).Contains("Land", StringComparison.OrdinalIgnoreCase));
+            foreach (var c in seat.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0))
+                foreach (var line in TextLines(c))
+                {
+                    string l = Abilities.Tilde(line, c.Card.Name);
+                    if (!Regex.IsMatch(l, @"^(?:Landfall — )?Whenever a land (?:you control )?enters\b", RegexOptions.IgnoreCase)) continue;
+                    var need = Regex.Match(l, @"\bif you control (\w+) or more lands\b", RegexOptions.IgnoreCase);
+                    if (need.Success && Abilities.Number(need.Groups[1].Value) is int n && lands < n) continue;   // not yet
+                    list.Add(new Reminder(c, now, line));
+                }
+            return list;
+        }
+
+        /// <summary>
+        /// A reminder the table can carry out ("…, you may create Boo, a legendary 1/1 red Hamster creature token"): its
+        /// effect as an ability with no cost, for a Do it button; null when the table can't read it.
+        /// </summary>
+        public static Ability? Doable(Reminder r)
+        {
+            var m = Regex.Match(Abilities.Tilde(r.Text, r.Card.Card.Name), @"^(?:When|Whenever|At)\b[^,]*?, (.+?)\.?$", RegexOptions.IgnoreCase);
+            if (!m.Success) return null;
+            string effect = Regex.Replace(Regex.Replace(m.Groups[1].Value, @"\s+\([^)]*\)$", ""), @"^you may ", "", RegexOptions.IgnoreCase);
+            // "its controller may pay 1 life. If they do, they draw a card" (Gix): pay the life, draw.
+            effect = Regex.Replace(effect, @"^(?:its controller|that player|they) may pay (\w+) life\. If they do, they draw (a card|\w+ cards)\.?$", "you lose $1 life. Draw $2", RegexOptions.IgnoreCase);
+            // A cast trigger's X: "create an X/X colorless Construct …, where X is that spell's mana value".
+            if (r.X >= 0 && Regex.IsMatch(effect, @", where X is that spell's mana value$", RegexOptions.IgnoreCase))
+            {
+                effect = Regex.Replace(effect, @", where X is that spell's mana value$", "", RegexOptions.IgnoreCase);
+                effect = Regex.Replace(effect, @"\ban X/X\b", $"a {r.X}/{r.X}", RegexOptions.IgnoreCase);
+                effect = Regex.Replace(effect, @"\bX\b", r.X.ToString());
+            }
+            // "if you control seven or more lands, exile Nissa, …": only raised when it's met (LandEnters), so carry on with the rest.
+            effect = Regex.Replace(effect, @"^if you control \w+ or more lands, ", "", RegexOptions.IgnoreCase);
+            if (Regex.IsMatch(effect, @"^(if|unless)\b", RegexOptions.IgnoreCase)) return null;      // an intervening "if": yours to judge
+            effect = char.ToUpperInvariant(effect[0]) + effect[1..];
+            var read = Abilities.ReadSpell(effect, "~").FirstOrDefault();
+            if (read == null || !read.Understood) return null;
+            var a = new Ability { Kind = AbilityKind.Activated, Text = r.Text, CostText = "", EffectText = effect };
+            a.Effects.AddRange(read.Effects);
+            a.Choices.AddRange(read.Choices);
+            return a;
         }
 
         // ── Combat: "whenever … attacks / blocks / dies" ─────────────────

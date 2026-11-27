@@ -126,7 +126,13 @@ namespace BreakersOfE.ViewModels
             try
             {
                 // Kept on disk when it's yours (or Settings keeps everything); else shown from the internet.
-                var bmp = await ImageCacheService.GetPictureAsync(ScryfallId, ImageUrl, DecodeWidth);
+                // A Japanese (German …) copy in the collection: its own language's picture when Scryfall has it.
+                string lang = Views.CardDetailText.Get(Card, "Language");
+                var bmp = lang.Length > 0
+                    ? await ImageCacheService.GetLanguagePictureAsync(ScryfallId, Views.CardDetailText.Get(Card, "SetCode"),
+                                                                     Views.CardDetailText.Get(Card, "CollectorNumber"), lang, false, DecodeWidth)
+                    : null;
+                bmp ??= await ImageCacheService.GetPictureAsync(ScryfallId, ImageUrl, DecodeWidth);
                 IsNotFound = bmp == null;
                 if (bmp == null) _failedAt = DateTime.UtcNow;
                 _image = bmp ?? CardPictures.NotFound;

@@ -127,7 +127,7 @@ namespace BreakersOfE.Views.Pages
             map["Decks"] = cs;                        // ▸ "Used in" (decks claiming the copies)
             foreach (var h in new[] { "Used", "Available", "Storage" })
                 map[h] = cs;
-            map["Language"] = csb;                    // binder copies keep their row's language
+            map["Language"] = new[] { C, S, B, D };   // binder copies keep their row's language; deck lines: the rows they claim
             map["Fav"] = new[] { C, S, MC, AC };
             // Online collections: Qty / Notes / Added like the others; Price and
             // Value (in tickets) on MTGO only — Arena has no prices.

@@ -24,10 +24,8 @@ namespace BreakersOfE.Views.Playtest
         private static PlaytestSettings S => PlaytestSettings.Current;
 
         private readonly Deck _deck;
-        /// <summary>Whose sleeves and playmat are being set: null = your defaults (every deck), else that deck's id (this deck, or Player 2's).</summary>
-        private string? _scopeId;
-        private string _scopeName = "";
-        private bool _forDeck => _scopeId != null;
+        /// <summary>Whose name, badge, sleeves and playmat are being set: Player 1 (false) or Player 2 (true).</summary>
+        private bool _player2;
         private bool _loading;
 
         private readonly ComboBox _sleeveBox = new() { Width = 300, Margin = new Thickness(0, 0, 0, 6) };
@@ -35,18 +33,16 @@ namespace BreakersOfE.Views.Playtest
         private readonly ComboBox _badgeBox = new() { Width = 300, Margin = new Thickness(0, 0, 0, 6) };
         private readonly Image _badgePreview = new() { Width = 72, Height = 72, Stretch = Stretch.Fill };
         private List<string?> _badgeValues = new();
-        private readonly ComboBox _oppBadgeBox = new() { Width = 300, Margin = new Thickness(0, 0, 0, 6) };
-        private readonly Image _oppBadgePreview = new() { Width = 56, Height = 56, Stretch = Stretch.Fill };
-        private List<string?> _oppBadgeValues = new();
         private readonly Image _sleevePreview = new() { Width = 72, Height = 72 * 680.0 / 488.0, Stretch = Stretch.Fill };
         private readonly Image _matPreview = new() { Width = 150, Height = 96, Stretch = Stretch.UniformToFill };
         private readonly Border _matShade = new() { Background = Brushes.Black, IsHitTestVisible = false };
         private readonly Border _matBox2 = new() { Width = 150, Height = 96, CornerRadius = new CornerRadius(5), ClipToBounds = true };
         private readonly Slider _dim = new() { Minimum = 0, Maximum = 0.8, SmallChange = 0.05, LargeChange = 0.1, Width = 180 };
+        private readonly TextBlock _whoHint = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
+        private readonly TextBox _nameBox = new();
         private readonly WrapPanel _swatches = new() { Margin = new Thickness(0, 4, 0, 0) };
-        private readonly TextBlock _scopeHint = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
 
-        /// <summary>Picture choices in the boxes: null = the deck uses your default, "" = none.</summary>
+        /// <summary>Picture choices in the boxes: "" = none.</summary>
         private List<string?> _sleeveValues = new();
         private List<string?> _matValues = new();
 
@@ -96,101 +92,30 @@ namespace BreakersOfE.Views.Playtest
             var assistTab = TabPage();    // what the table does for you
             var gamesTab = TabPage();     // unfinished games
 
-            // ── Whose look ──
-            lookTab.Children.Add(Heading("SLEEVES AND PLAYMAT FOR"));
-            var scope = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
-            var all = new RadioButton { Content = "Every deck (my defaults)", IsChecked = true, Margin = new Thickness(0, 0, 18, 4), GroupName = "scope" };
-            var mine = new RadioButton { Content = $"This deck only: {deck.Name}", GroupName = "scope", Margin = new Thickness(0, 0, 18, 4) };
-            all.Checked += (_, _) => { _scopeId = null; _scopeName = ""; FillPictures(); };
-            mine.Checked += (_, _) => { _scopeId = deck.DeckId; _scopeName = deck.Name; FillPictures(); };
-            scope.Children.Add(all);
-            scope.Children.Add(mine);
-            if (string.IsNullOrEmpty(deck.DeckId)) mine.IsEnabled = false;
-            // Two players: Player 2's deck gets its own sleeves and playmat here too.
-            if (other is { } p2 && p2.Id.Length > 0 && p2.Id != deck.DeckId)
-            {
-                var theirs = new RadioButton { Content = $"Player 2's deck: {p2.Name}", GroupName = "scope", Margin = new Thickness(0, 0, 18, 4) };
-                theirs.Checked += (_, _) => { _scopeId = p2.Id; _scopeName = p2.Name; FillPictures(); };
-                scope.Children.Add(theirs);
-            }
-            lookTab.Children.Add(scope);
-            _scopeHint.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
-            lookTab.Children.Add(_scopeHint);
+            // ── Each player: name, badge, sleeves and playmat (the same choices for both) ──
+            playerTab.Children.Add(Heading("PLAYER"));
+            var who = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
+            var p1 = new RadioButton { Content = "Player 1", IsChecked = true, GroupName = "who", Margin = new Thickness(0, 0, 18, 4) };
+            var p2 = new RadioButton { Content = "Player 2", GroupName = "who", Margin = new Thickness(0, 0, 18, 4) };
+            p1.Checked += (_, _) => { _player2 = false; FillPictures(); };
+            p2.Checked += (_, _) => { _player2 = true; FillPictures(); };
+            who.Children.Add(p1);
+            who.Children.Add(p2);
+            playerTab.Children.Add(who);
+            _whoHint.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+            playerTab.Children.Add(_whoHint);
 
-            // ── Sleeves ──
-            lookTab.Children.Add(Heading("SLEEVES"));
-            lookTab.Children.Add(Hint("The back of your cards: your library and face-down cards."));
-            var sleeveRow = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
-            var sleeveFrame = new Border { CornerRadius = new CornerRadius(5), ClipToBounds = true, Child = _sleevePreview, Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Top };
-            DockPanel.SetDock(sleeveFrame, Dock.Left);
-            sleeveRow.Children.Add(sleeveFrame);
-            var sleeveRight = new StackPanel();
-            sleeveRight.Children.Add(_sleeveBox);
-            var sleeveButtons = new WrapPanel();
-            sleeveButtons.Children.Add(Btn("Fit…", () => Fit(sleeve: true)));
-            sleeveButtons.Children.Add(Btn("Add a Picture…", () => AddPicture(AppFolderService.SleeveImagesFolder, "A picture for your sleeves", SetSleeve)));
-            sleeveButtons.Children.Add(Btn("Open Sleeves Folder", () => OpenFolder(AppFolderService.SleeveImagesFolder)));
-            sleeveRight.Children.Add(sleeveButtons);
-            sleeveRow.Children.Add(sleeveRight);
-            lookTab.Children.Add(sleeveRow);
-            _sleeveBox.SelectionChanged += (_, _) => { if (!_loading) SetSleeve(Pick(_sleeveBox, _sleeveValues)); };
-
-            // ── Playmat ──
-            lookTab.Children.Add(Heading("PLAYMAT"));
-            lookTab.Children.Add(Hint("A picture under your battlefield, filled edge to edge (cropped, never stretched). None: just the table color."));
-            var matRow = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
-            var matGrid = new Grid();
-            matGrid.Children.Add(_matPreview);
-            matGrid.Children.Add(_matShade);
-            _matBox2.Child = matGrid;
-            _matBox2.Margin = new Thickness(0, 0, 14, 0);
-            _matBox2.VerticalAlignment = VerticalAlignment.Top;
-            DockPanel.SetDock(_matBox2, Dock.Left);
-            matRow.Children.Add(_matBox2);
-            var matRight = new StackPanel();
-            matRight.Children.Add(_matBox);
-            var matButtons = new WrapPanel();
-            matButtons.Children.Add(Btn("Fit…", () => Fit(sleeve: false)));
-            matButtons.Children.Add(Btn("Add a Picture…", () => AddPicture(AppFolderService.PlaymatImagesFolder, "A picture for your playmat", SetPlaymat)));
-            matButtons.Children.Add(Btn("Open Playmats Folder", () => OpenFolder(AppFolderService.PlaymatImagesFolder)));
-            matRight.Children.Add(matButtons);
-            var dimRow = new StackPanel { Orientation = Orientation.Horizontal };
-            dimRow.Children.Add(new TextBlock { Text = "Darken it", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
-            dimRow.Children.Add(_dim);
-            var dimValue = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
-            dimRow.Children.Add(dimValue);
-            matRight.Children.Add(dimRow);
-            matRow.Children.Add(matRight);
-            lookTab.Children.Add(matRow);
-            _matBox.SelectionChanged += (_, _) => { if (!_loading) SetPlaymat(Pick(_matBox, _matValues)); };
-            _dim.Value = S.PlaymatDim;
-            dimValue.Text = $"{S.PlaymatDim:P0}";
-            _dim.ValueChanged += (_, e) =>
-            {
-                S.PlaymatDim = Math.Round(e.NewValue, 2);
-                dimValue.Text = $"{S.PlaymatDim:P0}";
-                Save();
-            };
-
-            // ── Player 1 ──
-            playerTab.Children.Add(Heading("PLAYER 1"));
-            playerTab.Children.Add(Hint("You, at the near side. Against another deck the log names both players, so it reads the same from either side; on your own you're \"You\". A new name shows from the next New Game."));
-            var myNameRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 4) };
-            myNameRow.Children.Add(new TextBlock { Text = "Name", Width = 86, VerticalAlignment = VerticalAlignment.Center });
-            var myName = new TextBox { Width = 230, Text = S.PlayerNameOrDefault(), Padding = new Thickness(6, 3, 6, 3) };
-            myName.LostFocus += (_, _) =>
-            {
-                S.PlayerName = myName.Text.Trim();
-                myName.Text = S.PlayerNameOrDefault();
-                S.PlayerName = myName.Text;
-                Save();
-            };
-            myNameRow.Children.Add(myName);
-            playerTab.Children.Add(myNameRow);
+            var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 4) };
+            nameRow.Children.Add(new TextBlock { Text = "Name", Width = 86, VerticalAlignment = VerticalAlignment.Center });
+            _nameBox.Width = 230;
+            _nameBox.Padding = new Thickness(6, 3, 6, 3);
+            _nameBox.LostFocus += (_, _) => SetName(_nameBox.Text);
+            nameRow.Children.Add(_nameBox);
+            playerTab.Children.Add(nameRow);
 
             // ── Badge ──
             playerTab.Children.Add(Heading("BADGE"));
-            playerTab.Children.Add(Hint("You, the player: the picture beside your life on the table, whichever deck you play. None: a plain person icon."));
+            playerTab.Children.Add(Hint("The player's picture beside their life on the table, whichever deck they play. None: a plain person icon."));
             var badgeRow = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
             var badgeFrame = new Border
             {
@@ -204,46 +129,73 @@ namespace BreakersOfE.Views.Playtest
             badgeRight.Children.Add(_badgeBox);
             var badgeButtons = new WrapPanel();
             badgeButtons.Children.Add(Btn("Fit…", FitBadge));
-            badgeButtons.Children.Add(Btn("Add a Picture…", () => AddPicture(AppFolderService.BadgeImagesFolder, "A picture for your badge", SetBadge)));
+            badgeButtons.Children.Add(Btn("Add a Picture…", () => AddPicture(AppFolderService.BadgeImagesFolder, "A picture for the badge", SetBadge)));
             badgeButtons.Children.Add(Btn("Open Badges Folder", () => OpenFolder(AppFolderService.BadgeImagesFolder)));
             badgeRight.Children.Add(badgeButtons);
             badgeRow.Children.Add(badgeRight);
             playerTab.Children.Add(badgeRow);
             _badgeBox.SelectionChanged += (_, _) => { if (!_loading) SetBadge(Pick(_badgeBox, _badgeValues)); };
 
-            // ── Player 2 ──
-            playerTab.Children.Add(Heading("PLAYER 2"));
-            playerTab.Children.Add(Hint("Across the table, when New Game ▾ plays against another deck. Their sleeves and playmat are that deck's (Look → This deck only). A new name shows from the next New Game."));
-            var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 4) };
-            nameRow.Children.Add(new TextBlock { Text = "Name", Width = 86, VerticalAlignment = VerticalAlignment.Center });
-            var oppName = new TextBox { Width = 230, Text = S.OpponentName, Padding = new Thickness(6, 3, 6, 3) };
-            oppName.LostFocus += (_, _) =>
+            // ── Sleeves ──
+            playerTab.Children.Add(Heading("SLEEVES"));
+            playerTab.Children.Add(Hint("The back of the player's cards: their library and face-down cards, whichever deck they play."));
+            var sleeveRow = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+            var sleeveFrame = new Border { CornerRadius = new CornerRadius(5), ClipToBounds = true, Child = _sleevePreview, Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Top };
+            DockPanel.SetDock(sleeveFrame, Dock.Left);
+            sleeveRow.Children.Add(sleeveFrame);
+            var sleeveRight = new StackPanel();
+            sleeveRight.Children.Add(_sleeveBox);
+            var sleeveButtons = new WrapPanel();
+            sleeveButtons.Children.Add(Btn("Fit…", () => Fit(sleeve: true)));
+            sleeveButtons.Children.Add(Btn("Add a Picture…", () => AddPicture(AppFolderService.SleeveImagesFolder, "A picture for the sleeves", SetSleeve)));
+            sleeveButtons.Children.Add(Btn("Open Sleeves Folder", () => OpenFolder(AppFolderService.SleeveImagesFolder)));
+            sleeveRight.Children.Add(sleeveButtons);
+            sleeveRow.Children.Add(sleeveRight);
+            playerTab.Children.Add(sleeveRow);
+            _sleeveBox.SelectionChanged += (_, _) => { if (!_loading) SetSleeve(Pick(_sleeveBox, _sleeveValues)); };
+
+            // ── Playmat ──
+            playerTab.Children.Add(Heading("PLAYMAT"));
+            playerTab.Children.Add(Hint("A picture under the player's battlefield, filled edge to edge (cropped, never stretched). None: just the table color."));
+            var matRow = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+            var matGrid = new Grid();
+            matGrid.Children.Add(_matPreview);
+            matGrid.Children.Add(_matShade);
+            _matBox2.Child = matGrid;
+            _matBox2.Margin = new Thickness(0, 0, 14, 0);
+            _matBox2.VerticalAlignment = VerticalAlignment.Top;
+            DockPanel.SetDock(_matBox2, Dock.Left);
+            matRow.Children.Add(_matBox2);
+            var matRight = new StackPanel();
+            matRight.Children.Add(_matBox);
+            var matButtons = new WrapPanel();
+            matButtons.Children.Add(Btn("Fit…", () => Fit(sleeve: false)));
+            matButtons.Children.Add(Btn("Add a Picture…", () => AddPicture(AppFolderService.PlaymatImagesFolder, "A picture for the playmat", SetPlaymat)));
+            matButtons.Children.Add(Btn("Open Playmats Folder", () => OpenFolder(AppFolderService.PlaymatImagesFolder)));
+            matRight.Children.Add(matButtons);
+            matRow.Children.Add(matRight);
+            playerTab.Children.Add(matRow);
+            _matBox.SelectionChanged += (_, _) => { if (!_loading) SetPlaymat(Pick(_matBox, _matValues)); };
+
+            // ── Look: the table itself (both players) ──
+            lookTab.Children.Add(Heading("PLAYMATS"));
+            lookTab.Children.Add(Hint("Each player's own playmat, badge and sleeves are on the Player tab."));
+            var dimRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+            dimRow.Children.Add(new TextBlock { Text = "Darken them", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
+            dimRow.Children.Add(_dim);
+            var dimValue = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+            dimRow.Children.Add(dimValue);
+            lookTab.Children.Add(dimRow);
+            lookTab.Children.Add(Hint("Keeps busy art from fighting the cards."));
+            _dim.Value = S.PlaymatDim;
+            dimValue.Text = $"{S.PlaymatDim:P0}";
+            _dim.ValueChanged += (_, e) =>
             {
-                S.OpponentName = oppName.Text.Trim();
-                oppName.Text = S.OpponentNameOrDefault();
-                S.OpponentName = oppName.Text;
+                S.PlaymatDim = Math.Round(e.NewValue, 2);
+                dimValue.Text = $"{S.PlaymatDim:P0}";
                 Save();
+                ShowPreviews();
             };
-            nameRow.Children.Add(oppName);
-            playerTab.Children.Add(nameRow);
-            var oppBadgeRow = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
-            var oppBadgeFrame = new Border
-            {
-                CornerRadius = new CornerRadius(8), ClipToBounds = true, Child = _oppBadgePreview, Margin = new Thickness(0, 0, 14, 0),
-                VerticalAlignment = VerticalAlignment.Top, Background = new SolidColorBrush(Color.FromArgb(0x40, 0, 0, 0)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(0x70, 255, 255, 255)), BorderThickness = new Thickness(1),
-            };
-            DockPanel.SetDock(oppBadgeFrame, Dock.Left);
-            oppBadgeRow.Children.Add(oppBadgeFrame);
-            var oppBadgeRight = new StackPanel();
-            oppBadgeRight.Children.Add(_oppBadgeBox);
-            var oppBadgeButtons = new WrapPanel();
-            oppBadgeButtons.Children.Add(Btn("Fit…", FitOppBadge));
-            oppBadgeButtons.Children.Add(Btn("Add a Picture…", () => AddPicture(AppFolderService.BadgeImagesFolder, "A picture for player 2's badge", SetOppBadge)));
-            oppBadgeRight.Children.Add(oppBadgeButtons);
-            oppBadgeRow.Children.Add(oppBadgeRight);
-            playerTab.Children.Add(oppBadgeRow);
-            _oppBadgeBox.SelectionChanged += (_, _) => { if (!_loading) SetOppBadge(Pick(_oppBadgeBox, _oppBadgeValues)); };
 
             // ── Taking turns at one screen ──
             playerTab.Children.Add(Heading("TAKING TURNS"));
@@ -291,7 +243,8 @@ namespace BreakersOfE.Views.Playtest
             var firstRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 4) };
             firstRow.Children.Add(new TextBlock { Text = "Who goes first", Width = 150, VerticalAlignment = VerticalAlignment.Center });
             var firstBox = new ComboBox { Width = 230 };
-            var firstChoices = new[] { (FirstPlayer.CoinFlip, "Flip a coin"), (FirstPlayer.You, "You (the first deck)"), (FirstPlayer.PlayerTwo, "Player 2") };
+            var firstChoices = new[] { (FirstPlayer.CoinFlip, "Flip a coin"), (FirstPlayer.You, "You (the first deck)"), (FirstPlayer.PlayerTwo, "Player 2"),
+                                       (FirstPlayer.LastLoser, "The player who lost the last game") };
             foreach (var (_, label) in firstChoices) firstBox.Items.Add(label);
             firstBox.SelectedIndex = Math.Max(0, Array.FindIndex(firstChoices, f => f.Item1 == S.GoesFirst));
             firstBox.SelectionChanged += (_, _) => { S.GoesFirst = firstChoices[Math.Max(0, firstBox.SelectedIndex)].Item1; Save(); };
@@ -326,6 +279,8 @@ namespace BreakersOfE.Views.Playtest
             // ── What the table does for you ──
             assistTab.Children.Add(Heading("MANA"));
             assistTab.Children.Add(Check("Tapping a land or mana stone adds its mana to my pool (a choice asks which)", S.TapForMana, v => S.TapForMana = v));
+            assistTab.Children.Add(Check("Ask what to tap when I play a card (a suggestion is ticked; Skip plays it unpaid)", S.AskToPay, v => S.AskToPay = v));
+            assistTab.Children.Add(Check("Test log: show how each ability was read, and save each game's log to \"Playtest Logs\" in the data folder", S.TestLog, v => S.TestLog = v));
             assistTab.Children.Add(Heading("REMINDERS"));
             assistTab.Children.Add(Check("Remind me of \"at the beginning of …\" cards as the steps come", S.ShowReminders, v => S.ShowReminders = v));
             assistTab.Children.Add(Check("Tell me when one of the deck's combos is ready", S.ComboAlerts, v => S.ComboAlerts = v));
@@ -389,48 +344,42 @@ namespace BreakersOfE.Views.Playtest
             root.Children.Add(tabs);
             Content = root;
 
-            // Opened on a deck that has its own look: start on that.
-            var ownLook = S.LookOf(deck.DeckId);
-            if (ownLook != null && (ownLook.Sleeve != null || ownLook.Playmat != null)) mine.IsChecked = true;
             FillPictures();
             FillSwatches();
         }
 
         // ── Pictures ─────────────────────────────────────────────────────
-        /// <summary>Fill both boxes for the chosen scope (defaults, or this deck), with the current choices selected.</summary>
+        // Player 1 and Player 2 have the same choices: a name, a badge, sleeves and a playmat each.
+        private string CurSleeve => _player2 ? S.OpponentSleeve : S.Sleeve;
+        private string CurPlaymat => _player2 ? S.OpponentPlaymat : S.Playmat;
+        private string CurBadge => _player2 ? S.OpponentBadge : S.Badge;
+
+        /// <summary>Fill the boxes for the player chosen above, with their current choices selected.</summary>
         private void FillPictures()
         {
             _loading = true;
-            var lookNow = S.LookOf(_scopeId);
-            _scopeHint.Text = _forDeck
-                ? $"{_scopeName} plays in these, whichever side of the table it's on; \"Use my default\" follows your defaults."
-                : "Every deck plays in these unless it has its own (choose \"This deck only\").";
+            _whoHint.Text = _player2
+                ? "Across the table, when New Game ▾ plays against another deck (or a copy of yours). A new name shows from the next New Game."
+                : "You, at the near side. Against another deck the log names both players, so it reads the same from either side; on your own you're \"You\". A new name shows from the next New Game.";
+            _nameBox.Text = _player2 ? S.OpponentNameOrDefault() : S.PlayerNameOrDefault();
 
             _sleeveValues = new List<string?>();
             _sleeveBox.Items.Clear();
-            if (_forDeck) { _sleeveValues.Add(null); _sleeveBox.Items.Add($"Use my default ({SleeveLabel(S.Sleeve)})"); }
             _sleeveValues.Add(""); _sleeveBox.Items.Add("The Magic card back");
             foreach (var f in PlaytestSettings.Pictures(AppFolderService.SleeveImagesFolder)) { _sleeveValues.Add(f); _sleeveBox.Items.Add(f); }
-            Select(_sleeveBox, _sleeveValues, _forDeck ? lookNow?.Sleeve : S.Sleeve);
+            Select(_sleeveBox, _sleeveValues, CurSleeve);
 
             _matValues = new List<string?>();
             _matBox.Items.Clear();
-            if (_forDeck) { _matValues.Add(null); _matBox.Items.Add($"Use my default ({MatLabel(S.Playmat)})"); }
             _matValues.Add(""); _matBox.Items.Add("No playmat (the table color)");
             foreach (var f in PlaytestSettings.Pictures(AppFolderService.PlaymatImagesFolder)) { _matValues.Add(f); _matBox.Items.Add(f); }
-            Select(_matBox, _matValues, _forDeck ? lookNow?.Playmat : S.Playmat);
+            Select(_matBox, _matValues, CurPlaymat);
 
-            // The badge is the player's, not the deck's: the same list whichever scope is chosen above.
             _badgeValues = new List<string?>();
             _badgeBox.Items.Clear();
             _badgeValues.Add(""); _badgeBox.Items.Add("None (a plain person icon)");
             foreach (var f in PlaytestSettings.Pictures(AppFolderService.BadgeImagesFolder)) { _badgeValues.Add(f); _badgeBox.Items.Add(f); }
-            Select(_badgeBox, _badgeValues, S.Badge);
-            _oppBadgeValues = new List<string?>();
-            _oppBadgeBox.Items.Clear();
-            _oppBadgeValues.Add(""); _oppBadgeBox.Items.Add("None (a plain person icon)");
-            foreach (var f in PlaytestSettings.Pictures(AppFolderService.BadgeImagesFolder)) { _oppBadgeValues.Add(f); _oppBadgeBox.Items.Add(f); }
-            Select(_oppBadgeBox, _oppBadgeValues, S.OpponentBadge);
+            Select(_badgeBox, _badgeValues, CurBadge);
             _loading = false;
             ShowPreviews();
         }
@@ -447,51 +396,46 @@ namespace BreakersOfE.Views.Playtest
         private static string? Pick(ComboBox box, List<string?> values) =>
             box.SelectedIndex >= 0 && box.SelectedIndex < values.Count ? values[box.SelectedIndex] : "";
 
-        private PlaytestSettings.DeckLook DeckLook()
+        private void SetName(string text)
         {
-            string id = _scopeId ?? _deck.DeckId;
-            if (!S.Decks.TryGetValue(id, out var l)) S.Decks[id] = l = new PlaytestSettings.DeckLook();
-            return l;
-        }
-
-        private void TidyDeckLook()
-        {
-            string id = _scopeId ?? _deck.DeckId;
-            if (S.Decks.TryGetValue(id, out var l) && l.Sleeve == null && l.Playmat == null)
-                S.Decks.Remove(id);
+            if (_player2)
+            {
+                S.OpponentName = text.Trim();
+                S.OpponentName = S.OpponentNameOrDefault();
+                _nameBox.Text = S.OpponentName;
+            }
+            else
+            {
+                S.PlayerName = text.Trim();
+                S.PlayerName = S.PlayerNameOrDefault();
+                _nameBox.Text = S.PlayerName;
+            }
+            Save();
         }
 
         private void SetSleeve(string? value)
         {
-            if (_forDeck) { DeckLook().Sleeve = value; TidyDeckLook(); }
-            else S.Sleeve = value ?? "";
-            Save();                                                    // (the deck boxes' "Use my default (…)" refresh when shown)
+            if (_player2) S.OpponentSleeve = value ?? ""; else S.Sleeve = value ?? "";
+            Save();
+            ShowPreviews();
         }
 
         private void SetPlaymat(string? value)
         {
-            if (_forDeck) { DeckLook().Playmat = value; TidyDeckLook(); }
-            else S.Playmat = value ?? "";
+            if (_player2) S.OpponentPlaymat = value ?? ""; else S.Playmat = value ?? "";
             Save();
+            ShowPreviews();
         }
 
         private void SetBadge(string? value)
         {
-            S.Badge = value ?? "";
+            if (_player2) S.OpponentBadge = value ?? ""; else S.Badge = value ?? "";
             Save();
+            ShowPreviews();
         }
 
-        private void SetOppBadge(string? value)
-        {
-            S.OpponentBadge = value ?? "";
-            Save();
-        }
-
-        /// <summary>Fit… for player 2's badge (each picture keeps one fit, whoever wears it).</summary>
-        private void FitOppBadge() => FitBadgeFile(S.OpponentBadge, S.OpponentBadgePath());
-
-        /// <summary>Fit…: which part of the badge picture shows in its square.</summary>
-        private void FitBadge() => FitBadgeFile(S.Badge, S.BadgePath());
+        /// <summary>Fit…: which part of the badge picture shows in its square (each picture keeps one fit, whoever wears it).</summary>
+        private void FitBadge() => FitBadgeFile(CurBadge, S.BadgeFilePath(CurBadge));
 
         private void FitBadgeFile(string file, string path)
         {
@@ -508,38 +452,33 @@ namespace BreakersOfE.Views.Playtest
             Save();
         }
 
-        private string? ScopeDeck => _scopeId;
-
         private void ShowPreviews()
         {
-            string sp = S.SleevePath(ScopeDeck);
+            string sp = S.SleeveFilePath(CurSleeve);
             var sb = sp.Length > 0 ? ImageCacheService.LoadBitmap(sp, 400) : null;
             _sleevePreview.Source = sb != null
-                ? PlaytestWindow.Framed(sb, S.FramingOf(PlaytestSettings.SleeveKey(S.SleeveFor(ScopeDeck))), PlaytestWindow.CardAspect, Brushes.Black)
+                ? PlaytestWindow.Framed(sb, S.FramingOf(PlaytestSettings.SleeveKey(CurSleeve)), PlaytestWindow.CardAspect, Brushes.Black)
                 : CardPictures.CardBack;
-            string mp = S.PlaymatPath(ScopeDeck);
+            string mp = S.PlaymatFilePath(CurPlaymat);
             var mb = mp.Length > 0 ? ImageCacheService.LoadBitmap(mp, 800) : null;
             _matBox2.Height = Math.Clamp(_matBox2.Width / _fieldAspect, 50, 140);
             _matPreview.Height = _matBox2.Height;
             _matPreview.Stretch = Stretch.Fill;
             _matPreview.Source = mb != null
-                ? PlaytestWindow.Framed(mb, S.FramingOf(PlaytestSettings.PlaymatKey(S.PlaymatFor(ScopeDeck))), _fieldAspect)
+                ? PlaytestWindow.Framed(mb, S.FramingOf(PlaytestSettings.PlaymatKey(CurPlaymat)), _fieldAspect)
                 : null;
             _matShade.Opacity = _matPreview.Source != null ? S.PlaymatDim : 0;
             _matBox2.Background = PlaytestWindow.TableBrush(S.TableColor);
-            string bp = S.BadgePath();
+            string bp = S.BadgeFilePath(CurBadge);
             var bb = bp.Length > 0 ? ImageCacheService.LoadBitmap(bp, 300) : null;
-            _badgePreview.Source = bb != null ? PlaytestWindow.Framed(bb, S.FramingOf(PlaytestSettings.BadgeKey(S.Badge)), 1.0, Brushes.Black) : null;
-            string ob = S.OpponentBadgePath();
-            var obb = ob.Length > 0 ? ImageCacheService.LoadBitmap(ob, 300) : null;
-            _oppBadgePreview.Source = obb != null ? PlaytestWindow.Framed(obb, S.FramingOf(PlaytestSettings.BadgeKey(S.OpponentBadge)), 1.0, Brushes.Black) : null;
+            _badgePreview.Source = bb != null ? PlaytestWindow.Framed(bb, S.FramingOf(PlaytestSettings.BadgeKey(CurBadge)), 1.0, Brushes.Black) : null;
         }
 
         /// <summary>Fit…: choose which part of the sleeve or playmat picture shows (saved for that picture).</summary>
         private void Fit(bool sleeve)
         {
-            string file = sleeve ? S.SleeveFor(ScopeDeck) : S.PlaymatFor(ScopeDeck);
-            string path = sleeve ? S.SleevePath(ScopeDeck) : S.PlaymatPath(ScopeDeck);
+            string file = sleeve ? CurSleeve : CurPlaymat;
+            string path = sleeve ? S.SleeveFilePath(file) : S.PlaymatFilePath(file);
             if (path.Length == 0)
             {
                 System.Windows.MessageBox.Show(this, sleeve ? "Pick a sleeve picture first (the Magic card back is already a perfect fit)."
@@ -554,6 +493,7 @@ namespace BreakersOfE.Views.Playtest
             if (result == null) return;
             if (result.IsDefault) S.Framings.Remove(key); else S.Framings[key] = result;
             Save();
+            ShowPreviews();
         }
 
         /// <summary>Add a Picture…: copied into the Sleeves, Playmats or Badges folder, then chosen.</summary>

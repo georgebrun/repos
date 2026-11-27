@@ -34,6 +34,9 @@ namespace BreakersOfE.Views.Playtest
 
         private bool Theirs => Whose != "Your";
 
+        /// <summary>Another player's hand, opened to look at (Glasses of Urza, "look at target player's hand"): nothing can be moved.</summary>
+        internal bool LookOnly { get; init; }
+
         /// <summary>A card's abilities from where it is (the table's "Abilities" menu), or null.</summary>
         internal Func<GameCard, MenuItem?>? AbilityMenu { get; init; }
 
@@ -73,11 +76,24 @@ namespace BreakersOfE.Views.Playtest
             var hint = new TextBlock
             {
                 Margin = new Thickness(12, 0, 12, 4), FontSize = 12, TextWrapping = TextWrapping.Wrap,
-                Text = zone == Zone.Hand
+                Text = zone == Zone.Hand && (Theirs || LookOnly)
+                    ? "Just to look: these cards stay in their hand."
+                    : zone == Zone.Hand
                     ? "Double-click a card to play it; right-click to send it anywhere else."
                     : "Double-click a card to put it in its owner's hand; right-click to send it anywhere else.",
             };
             hint.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+            // Whose and LookOnly are set after the constructor (object initializer): the title, hint and tiles are built again once
+            // they're known, so another player's hand says whose it is and can't be touched.
+            Loaded += (_, _) =>
+            {
+                hint.Text = zone == Zone.Hand && (Theirs || LookOnly)
+                    ? "Just to look: these cards stay in their hand."
+                    : zone == Zone.Hand
+                    ? "Double-click a card to play it; right-click to send it anywhere else."
+                    : "Double-click a card to put it in its owner's hand; right-click to send it anywhere else.";
+                Rebuild();
+            };
 
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(12, 6, 12, 12) };
             if (zone == Zone.Library)
@@ -144,6 +160,7 @@ namespace BreakersOfE.Views.Playtest
                 });
                 var card = c;
                 tile.MouseEnter += (_, _) => _hover(card);
+                if (LookOnly || (Theirs && _zone == Zone.Hand)) { tile.Cursor = Cursors.Arrow; _tiles.Children.Add(tile); continue; }   // just to look
                 tile.MouseLeftButtonDown += (_, e) =>
                 {
                     if (e.ClickCount != 2) return;

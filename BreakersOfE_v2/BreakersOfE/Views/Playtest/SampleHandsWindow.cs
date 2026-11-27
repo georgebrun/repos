@@ -143,7 +143,8 @@ namespace BreakersOfE.Views.Playtest
         {
             try
             {
-                var pic = await ImageCacheService.GetPictureAsync(card.ScryfallId, card.ImageNormalUrl, 300);
+                var pic = await PlaytestWindow.LanguagePicture(card, false, 300)
+                          ?? await ImageCacheService.GetPictureAsync(card.ScryfallId, card.ImageNormalUrl, 300);
                 if (version == _version) img.Source = (ImageSource?)pic ?? CardPictures.NotFound;
             }
             catch

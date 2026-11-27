@@ -124,12 +124,14 @@ namespace BreakersOfE.Views.Playtest
         /// <summary>Where a card lands when played: on its pile (a basic land with others of its name out), else the next free spot in its lane.</summary>
         private (double X, double Y) SpotFor(GameCard c, bool back = false, bool faceDown = false)
         {
+            // The side it's going to: its own player's (not whichever side the table is showing).
+            var side = c.Seat >= 0 && c.Seat < _game.Seats.Count ? _game.Seats[c.Seat] : Me;
             if (!faceDown && c.IsBasicLand)
             {
-                var pile = Me.Battlefield.FirstOrDefault(o => o.Id != c.Id && Pileable(o) && o.FaceName(0) == c.FaceName(0));
+                var pile = side.Battlefield.FirstOrDefault(o => o.Id != c.Id && Pileable(o) && o.FaceName(0) == c.FaceName(0));
                 if (pile != null) return (pile.X, pile.Y);
             }
-            return FreeSpot(faceDown ? Lane.Top : LaneOf(c, back));
+            return FreeSpot(faceDown ? Lane.Top : LaneOf(c, back), side);
         }
 
         /// <summary>
@@ -137,8 +139,9 @@ namespace BreakersOfE.Views.Playtest
         /// artifact and enchantment row starts a full card above the highest land row;
         /// the top lane from the top down. Piles count as one spot.
         /// </summary>
-        private (double X, double Y) FreeSpot(Lane lane)
+        private (double X, double Y) FreeSpot(Lane lane, Seat? on = null)
         {
+            var field = (on ?? Me).Battlefield;                                 // that player's cards: nothing lands on top of one
             double w = CardW, h = CardH;
             double fw = Math.Max(1, Field.ActualWidth - w), fh = Math.Max(1, Field.ActualHeight - h);
             double stepX = (w + 12) / fw, stepY = (h * 0.62 + 10) / fh;
@@ -148,7 +151,7 @@ namespace BreakersOfE.Views.Playtest
             {
                 Lane.Top => 0,
                 Lane.Land => 1,
-                _ => Math.Min(1, Me.Battlefield.Where(o => o.Lane == Lane.Land).Select(o => o.Y).DefaultIfEmpty(1).Min()) - clear,
+                _ => Math.Min(1, field.Where(o => o.Lane == Lane.Land).Select(o => o.Y).DefaultIfEmpty(1).Min()) - clear,
             };
             int dir = lane == Lane.Top ? 1 : -1;
             for (int row = 0; row < 8; row++)
@@ -157,7 +160,7 @@ namespace BreakersOfE.Views.Playtest
                 for (double x = 0; x <= 1.0001; x += stepX)
                 {
                     // Taken: near a card, or near the cards cascading under it (what's attached to it).
-                    bool taken = Me.Battlefield.Any(o =>
+                    bool taken = field.Any(o =>
                     {
                         if (DrawnWithOther(o) || Math.Abs(o.X - x) * fw >= w * 0.85) return false;
                         double dy = (y - o.Y) * fh;

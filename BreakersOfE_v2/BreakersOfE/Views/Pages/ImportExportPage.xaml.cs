@@ -63,6 +63,8 @@ namespace BreakersOfE.Views.Pages
         private int _exportVersion;                     // newest build wins
         private ExportResult? _export;
         private bool _decksLoaded, _loadingDecks, _refreshPending;
+        /// <summary>The deck name BoE filled in from the last file picked (so the next file's name replaces it).</summary>
+        private string _autoDeckName = "";
 
         public ImportExportPage()
         {
@@ -128,8 +130,10 @@ namespace BreakersOfE.Views.Pages
             try { text = File.ReadAllText(dlg.FileName); }
             catch (Exception ex) { ShowStatus($"Could not open the file: {ex.Message}", true); return; }
             PastePanel.Visibility = Visibility.Collapsed;
-            if (string.IsNullOrWhiteSpace(DeckNameBox.Text) || Target != ImportTarget.NewDeck)
+            // The file's name, unless you typed one of your own (the box still shows the last file's name: replaced).
+            if (string.IsNullOrWhiteSpace(DeckNameBox.Text) || Target != ImportTarget.NewDeck || DeckNameBox.Text == _autoDeckName)
                 DeckNameBox.Text = Path.GetFileNameWithoutExtension(dlg.FileName);
+            _autoDeckName = DeckNameBox.Text;
             _ = Read(text, Path.GetFileName(dlg.FileName));
         }
 

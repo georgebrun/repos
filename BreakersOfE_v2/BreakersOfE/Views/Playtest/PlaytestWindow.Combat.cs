@@ -22,6 +22,9 @@ namespace BreakersOfE.Views.Playtest
         /// <summary>The defending player said Done Blocking this combat (no blocks is their choice, so Combat Damage doesn't ask).</summary>
         private bool _blocksDone;
 
+        /// <summary>Who lost the last game (-1: nobody, or a draw), for ⚙ Table → Who goes first → the player who lost.</summary>
+        private int _lastLoser = -1;
+
         /// <summary>The game-over bar's losers, put away with Keep Playing (it comes back when something new is lost).</summary>
         private string _gameOverSeen = "";
 
@@ -55,11 +58,17 @@ namespace BreakersOfE.Views.Playtest
                     if (Me.Find(id) is not { } c || Me.ZoneOf(c) != Zone.Battlefield || c.Tapped) _attackPick.Remove(id);
                 CombatTitle.Text = Step(1, _attackPick.Count == 0 ? $"{_game.Active.Name}: choose attackers." : $"{_game.Active.Name}: {_attackPick.Count} picked to attack.");
                 CombatInfo.Text = "Click a creature, then Attack on its bar (again to take it back), or Attack with All. Declare when you're set.";
-                CombatButtons.Children.Add(CombatButton("Attack with All", () =>
+                Button? all = null;
+                all = CombatButton(AttackableWalkers().Count > 0 ? "Attack with All…" : "Attack with All", () =>
                 {
-                    foreach (var c in Me.Battlefield.Where(CanAttack)) _attackPick.TryAdd(c.Id, 0);
-                    Render();
-                }));
+                    void Everyone(int target)
+                    {
+                        foreach (var c in Me.Battlefield.Where(ReadyToAttack)) _attackPick[c.Id] = target;   // not the summoning sick or defenders
+                        Render();
+                    }
+                    if (AttackableWalkers().Count > 0) AttackMenu(all!, "Everyone attacks:", Everyone); else Everyone(0);
+                });
+                CombatButtons.Children.Add(all);
                 if (_attackPick.Count > 0) CombatButtons.Children.Add(CombatButton("Clear", () => { _attackPick.Clear(); Render(); }));
                 CombatButtons.Children.Add(CombatButton(_attackPick.Count > 0 ? $"Declare Attackers ({_attackPick.Count})" : "Declare Attackers", () =>
                 {
@@ -118,7 +127,51 @@ namespace BreakersOfE.Views.Playtest
             return b;
         }
 
+        /// <summary>The defending player's planeswalkers and battles: what an attacker can attack instead of the player.</summary>
+        private List<GameCard> AttackableWalkers() =>
+            Defender?.Battlefield.Where(o => o.MergedInto == 0 && o.AttachedTo == 0 &&
+                                             (o.FaceType(o.BackUp ? 1 : 0).Contains("Planeswalker", StringComparison.OrdinalIgnoreCase) ||
+                                              o.FaceType(o.BackUp ? 1 : 0).Contains("Battle", StringComparison.OrdinalIgnoreCase))).ToList()
+            ?? new List<GameCard>();
+
+        /// <summary>A menu of what to attack: the player, or one of their planeswalkers (battles) with its loyalty.</summary>
+        private void AttackMenu(FrameworkElement at, string header, Action<int> pick)
+        {
+            var m = new ContextMenu { PlacementTarget = at, Placement = PlacementMode.Bottom };
+            m.Items.Add(new MenuItem { Header = header, IsEnabled = false });
+            m.Items.Add(Item(Defender!.Name, () => pick(0)));
+            foreach (var w in AttackableWalkers())
+            {
+                var pw = w;
+                string left = pw.Counters.TryGetValue("Loyalty", out int l) ? $" (loyalty {l})" : pw.Counters.TryGetValue("Defense", out int d) ? $" (defense {d})" : "";
+                m.Items.Add(Item(pw.ShownName + left, () => pick(pw.Id)));
+            }
+            m.IsOpen = true;
+        }
+
         private bool CanAttack(GameCard c) => c.IsCreatureNow && !c.Tapped && c.MergedInto == 0 && c.AttachedTo == 0;
+
+        /// <summary>Why a creature can't attack by the rules now (summoning sick, defender), or null.</summary>
+        private string? WhyNotAttack(GameCard c)
+        {
+            var kw = Keywords.For(c, Me, _game.Seats, _game.ActiveSeat);
+            if (Keywords.IsSick(c, _game.Turn, kw)) return $"{c.ShownName} came under your control this turn (summoning sick) and has no haste";
+            if (kw.Contains("Defender")) return $"{c.ShownName} has defender";
+            return null;
+        }
+
+        /// <summary>Able to attack by the rules: what Attack with All picks.</summary>
+        private bool ReadyToAttack(GameCard c) => CanAttack(c) && WhyNotAttack(c) == null;
+
+        /// <summary>Pick one attacker; one that can't attack by the rules asks first (your call).</summary>
+        private void PickAttacker(GameCard c, int target)
+        {
+            if (WhyNotAttack(c) is { } why &&
+                MessageBox.Show(this, $"{why}.\n\nAttack with it anyway?", "Attack", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                return;
+            _attackPick[c.Id] = target;
+            Render();
+        }
 
         /// <summary>A creature's combat buttons on its action bar: Attack (picking attackers) or Block… (the defending player's).</summary>
         private void AddCombatButtons(StackPanel row, GameCard c)
@@ -127,23 +180,18 @@ namespace BreakersOfE.Views.Playtest
             if (MyTurn && !_game.InCombat && CanAttack(c))
             {
                 bool picked = _attackPick.ContainsKey(c.Id);
-                row.Children.Add(BarButton(picked ? "Don't Attack" : "Attack", () =>
+                bool walkers = AttackableWalkers().Count > 0;
+                if (picked)
+                    row.Children.Add(BarButton("Don't Attack", () => { _attackPick.Remove(c.Id); Render(); }, "Take it out of the attack"));
+                if (!walkers)
                 {
-                    if (!_attackPick.Remove(c.Id)) _attackPick[c.Id] = 0;
-                    Render();
-                }, picked ? "Take it out of the attack" : "It attacks the defending player"));
-                // Their planeswalkers (and battles) can be attacked instead.
-                var walkers = Defender?.Battlefield.Where(o => o.Counters.ContainsKey("Loyalty") || o.Counters.ContainsKey("Defense")).ToList() ?? new List<GameCard>();
-                if (walkers.Count > 0)
+                    if (!picked) row.Children.Add(BarButton("Attack", () => PickAttacker(c, 0), "It attacks the defending player"));
+                }
+                else
                 {
-                    var at = BarButton("Attack…", () => { }, "Attack one of their planeswalkers instead");
-                    at.Click += (_, _) =>
-                    {
-                        var m = new ContextMenu { PlacementTarget = at, Placement = PlacementMode.Bottom };
-                        m.Items.Add(Item(Defender!.Name, () => { _attackPick[c.Id] = 0; Render(); }));
-                        foreach (var w in walkers) { var pw = w; m.Items.Add(Item(pw.ShownName, () => { _attackPick[c.Id] = pw.Id; Render(); })); }
-                        m.IsOpen = true;
-                    };
+                    // They control a planeswalker (or battle): the player or it.
+                    var at = BarButton(picked ? "Attack Instead…" : "Attack…", () => { }, $"Attack {Defender!.Name} or one of their planeswalkers");
+                    at.Click += (_, _) => AttackMenu(at, $"{c.ShownName} attacks:", target => PickAttacker(c, target));
                     row.Children.Add(at);
                 }
             }
@@ -201,6 +249,7 @@ namespace BreakersOfE.Views.Playtest
             GameOverTitle.Text = winners.Count == 1 ? $"{winners[0].Name} {(winners[0].IsYou ? "win" : "wins")}!" : "It's a draw: everyone lost.";
             GameOverInfo.Text = string.Join("  ·  ", losers.Select(l => $"{l.Seat.Name} lost: {l.Why}."));
             GameOverBar.Visibility = Visibility.Visible;
+            _lastLoser = losers.Count == 1 ? losers[0].Seat.Index : -1;          // "the player who lost the last game" goes first, if chosen
             GameOverButtons.Children.Add(CombatButton("Play Again", () => StartOver(_oppDeck), tip: "A new game against the same deck"));
             GameOverButtons.Children.Add(CombatButton("Undo", UndoMove, tip: _game.CanUndo ? $"Undo: {_game.UndoWhat}" : "Nothing to undo", enabled: _game.CanUndo));
             GameOverButtons.Children.Add(CombatButton("Keep Playing", () => { _gameOverSeen = key; RenderGameOver(); }, tip: "Put this away (it's your call)"));

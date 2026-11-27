@@ -37,7 +37,7 @@ namespace BreakersOfE.Playtest
         /// <summary>Scryfall's layout: "normal", "transform", "modal_dfc", "flip", "meld", "double_faced_token" …</summary>
         public string Layout { get; init; } = "";
 
-        public int Seat { get; init; }
+        public int Seat { get; set; }          // the player it sits with (its controller; see OwnerSeat)
         public bool IsToken { get; init; }
         public bool IsCommander { get; init; }
 
@@ -100,11 +100,20 @@ namespace BreakersOfE.Playtest
         /// <summary>Combat damage has been dealt this combat (on the attackers; Undo takes it back with them).</summary>
         public bool DealtCombat { get; set; }
 
+        /// <summary>"If that creature would die this turn, exile it instead": it goes to exile if it dies this turn.</summary>
+        public bool ExileIfDies { get; set; }
+
         /// <summary>Blocking: its place in the attacker's damage order (lowest takes damage first).</summary>
         public int BlockOrder { get; set; }
 
         /// <summary>Played tapped (Play Tapped): it enters the battlefield tapped, from the stack too.</summary>
         public bool PendingTapped { get; set; }
+
+        /// <summary>The X given in the pay window as it was cast (0: none): its effects use it, so it isn't asked again.</summary>
+        public int ChosenX { get; set; }
+
+        /// <summary>Its owner, when another player controls it (Gix's free cards); -1: the player it sits with owns it.</summary>
+        public int OwnerSeat { get; set; } = -1;
         /// <summary>Mutating onto the top (true) or underneath.</summary>
         public bool PendingOnTop { get; set; }
 
@@ -187,7 +196,9 @@ namespace BreakersOfE.Playtest
             AttackTarget = 0;
             Blocking = 0;
             BlockOrder = 0;
+            ExileIfDies = false;
             DealtCombat = false;
+            Animated = "";
             Counters.Clear();
         }
 
@@ -225,7 +236,7 @@ namespace BreakersOfE.Playtest
         {
             get
             {
-                string t = FaceType(BackUp ? 1 : 0);
+                string t = TypeNow;
                 bool Has(string w) => t.Contains(w, StringComparison.OrdinalIgnoreCase);
                 if (Has("Land") && !Has("Creature")) return Lane.Land;
                 if ((Has("Artifact") || Has("Enchantment")) && !Has("Creature")) return Lane.Support;
@@ -234,13 +245,26 @@ namespace BreakersOfE.Playtest
         }
 
         /// <summary>A creature (the face that's up).</summary>
-        public bool IsCreatureNow => FaceType(BackUp ? 1 : 0).Contains("Creature", StringComparison.OrdinalIgnoreCase);
+        public bool IsCreatureNow => TypeNow.Contains("Creature", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Made a creature by an effect ("They become 6/6 Elemental creatures. They're still lands", Nissa): "6/6|Elemental|forever"
+        /// or "3/3|Elemental|eot" (until end of turn). Empty: as printed.
+        /// </summary>
+        public string Animated { get; set; } = "";
+
+        /// <summary>The type line now: as printed, plus "Creature — Elemental" while it's been made a creature.</summary>
+        public string TypeNow => Animated.Length == 0 ? FaceType(BackUp ? 1 : 0)
+            : FaceType(BackUp ? 1 : 0) + " Creature" + (Animated.Split('|') is { Length: > 1 } ap && ap[1].Length > 0 ? " — " + ap[1] : "");
+
+        private int? AnimatedPart(int i) =>
+            Animated.Length > 0 && Animated.Split('|')[0].Split('/') is { Length: 2 } pt && int.TryParse(pt[i], out int v) ? v : null;
 
         /// <summary>Toughness now, with +1/+1 and -1/-1 counters and until-end-of-turn changes (a printed * as the table counted it; null when it couldn't).</summary>
-        public int? ToughnessNow => (Printed(Card.Toughness) ?? WithStar(Card.Toughness, StarToughness)) is int n ? n + CounterBoost + ToughnessMod : null;
+        public int? ToughnessNow => (AnimatedPart(1) ?? Printed(Card.Toughness) ?? WithStar(Card.Toughness, StarToughness)) is int n ? n + CounterBoost + ToughnessMod : null;
 
         /// <summary>Power now, the same way.</summary>
-        public int? PowerNow => (Printed(Card.Power) ?? WithStar(Card.Power, StarPower)) is int n ? n + CounterBoost + PowerMod : null;
+        public int? PowerNow => (AnimatedPart(0) ?? Printed(Card.Power) ?? WithStar(Card.Power, StarPower)) is int n ? n + CounterBoost + PowerMod : null;
 
         /// <summary>A printed * (Tarmogoyf's "*/1+*", a Lhurgoyf's "*/*") as the table counted it from its rules text (<see cref="Stars"/>): null when it couldn't.</summary>
         public int? StarPower { get; set; }
@@ -306,9 +330,9 @@ namespace BreakersOfE.Playtest
             PowerMod = PowerMod, ToughnessMod = ToughnessMod, EnteredTurn = EnteredTurn,
             TempKeywords = new List<string>(TempKeywords), LoyaltyUsedTurn = LoyaltyUsedTurn,
             StarPower = StarPower, StarToughness = StarToughness,
-            Attacking = Attacking, AttackTarget = AttackTarget, Blocking = Blocking, BlockOrder = BlockOrder, DealtCombat = DealtCombat,
+            Attacking = Attacking, AttackTarget = AttackTarget, Blocking = Blocking, BlockOrder = BlockOrder, ExileIfDies = ExileIfDies, DealtCombat = DealtCombat,
             Tapped = Tapped, BackUp = BackUp, FaceDown = FaceDown, Flipped = Flipped, Damage = Damage, StackOrder = StackOrder,
-            AttachedTo = AttachedTo, MergedInto = MergedInto, PendingTarget = PendingTarget, PendingMutate = PendingMutate, PendingOnTop = PendingOnTop, PendingTapped = PendingTapped,
+            AttachedTo = AttachedTo, MergedInto = MergedInto, PendingTarget = PendingTarget, PendingMutate = PendingMutate, PendingOnTop = PendingOnTop, PendingTapped = PendingTapped, ChosenX = ChosenX, Animated = Animated, OwnerSeat = OwnerSeat,
             Counters = new Dictionary<string, int>(Counters, StringComparer.OrdinalIgnoreCase),
             X = X, Y = Y,
         };

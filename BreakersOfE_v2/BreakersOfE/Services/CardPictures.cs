@@ -41,14 +41,18 @@ namespace BreakersOfE.Services
         /// <paramref name="isCurrent"/> says whether the view still wants
         /// this card when the picture arrives (another card may be selected by then).
         /// </summary>
-        public static async Task ShowAsync(Image target, string? scryfallId, string? url, string? oldLocalPath, Func<bool> isCurrent)
+        public static async Task ShowAsync(Image target, string? scryfallId, string? url, string? oldLocalPath, Func<bool> isCurrent,
+                                           string? language = null, string? setCode = null, string? number = null, string? langScryfallId = null, bool back = false)
         {
             target.Source = CardBack;
             ImageSource? pic = null;
             try
             {
+                // A Japanese (German …) copy: that language's picture when Scryfall has it.
+                if (!string.IsNullOrEmpty(language))
+                    pic = await ImageCacheService.GetLanguagePictureAsync(langScryfallId ?? scryfallId, setCode, number, language, back);
                 // v1-era rows carry their own saved picture path.
-                if (!string.IsNullOrEmpty(oldLocalPath) && System.IO.File.Exists(oldLocalPath) &&
+                if (pic == null && !string.IsNullOrEmpty(oldLocalPath) && System.IO.File.Exists(oldLocalPath) &&
                     ImageCacheService.GetCachedPath(scryfallId) == null)
                     pic = await Task.Run(() => ImageCacheService.LoadBitmap(oldLocalPath));
                 pic ??= await ImageCacheService.GetPictureAsync(scryfallId, url);

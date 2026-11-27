@@ -57,6 +57,10 @@ namespace BreakersOfE.Playtest
         public static int? Phrase(string phrase, Seat seat, IReadOnlyList<Seat> seats)
         {
             string q = phrase.Trim().TrimEnd('.');
+            // "+1/+1 … for each basic land type among lands you control" (Power Armor, domain).
+            if (Regex.IsMatch(q, @"^basic land types? among lands you control$", I))
+                return new[] { "Plains", "Island", "Swamp", "Mountain", "Forest" }
+                    .Count(t => seat.Battlefield.Any(o => o.MergedInto == 0 && o.Card.TypeLine.Contains(t, StringComparison.OrdinalIgnoreCase)));
             // "each other artifact you control", "creature … with power 4 or greater": not counted (it would be wrong, not just short).
             if (Regex.IsMatch(q, @"\bother\b|\bwith\b|\bthat\b|\bamong\b", I)) return null;
             return Of(q, seat, seats);
@@ -66,6 +70,9 @@ namespace BreakersOfE.Playtest
         private static int? Of(string phrase, Seat seat, IReadOnlyList<Seat> seats)
         {
             string q = phrase.Trim();
+            // "twice the number of cards in your hand" (Mordenkainen's Dog Illusion).
+            var twice = Regex.Match(q, @"^(twice|three times) (.+)$", I);
+            if (twice.Success) return Of(twice.Groups[2].Value, seat, seats) is int k ? k * (twice.Groups[1].Value.StartsWith("t", StringComparison.OrdinalIgnoreCase) && twice.Groups[1].Value.Length == 5 ? 2 : 3) : null;
             var plus = Regex.Match(q, @"^(\w+) plus (.+)$", I);
             if (plus.Success && Abilities.Number(plus.Groups[1].Value) is int add && add >= 0)
                 return Of(plus.Groups[2].Value, seat, seats) is int rest ? rest + add : null;

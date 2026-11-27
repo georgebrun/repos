@@ -19,7 +19,8 @@ namespace BreakersOfE.Playtest
             "Flying", "Reach", "Trample", "Haste", "Vigilance", "Deathtouch", "Lifelink", "First strike", "Double strike",
             "Menace", "Indestructible", "Hexproof", "Shroud", "Ward", "Defender", "Infect", "Protection",
             // Until end of turn, from abilities (not read from rules text as keywords):
-            "Can't be blocked", "Can't block", "Regenerate",
+            "Fear", "Intimidate", "Shadow", "Forestwalk", "Islandwalk", "Swampwalk", "Mountainwalk", "Plainswalk",
+            "Can't be blocked", "Can't block", "Can't attack", "Regenerate", "Must attack", "Must block", "Must be blocked", "Lure",
         };
 
         /// <summary>The keyword a piece of text starts with ("ward {2}" → "Ward"; "protection from red" → "Protection"), or null.</summary>
@@ -61,35 +62,83 @@ namespace BreakersOfE.Playtest
             return result;
         }
 
-        /// <summary>Everything the creature has now, in <see cref="Known"/> order.</summary>
-        public static List<string> For(GameCard c, Seat owner, IEnumerable<Seat> seats)
+        /// <summary>
+        /// Everything the creature has now, in <see cref="Known"/> order. <paramref name="activeSeat"/> (whose turn it is)
+        /// settles "during your turn" / "as long as it's your turn" grants (Sorin, Vengeful Bloodlord); -1: granted.
+        /// A grant on any other condition ("as long as you control a Forest") isn't counted: the table can't tell.
+        /// </summary>
+        public static List<string> For(GameCard c, Seat owner, IEnumerable<Seat> seats, int activeSeat = -1)
         {
             var has = new HashSet<string>(Printed(c.ShownText), StringComparer.OrdinalIgnoreCase);
             foreach (var k in c.TempKeywords) has.Add(k);                                   // "gains flying until end of turn"
             foreach (var (kind, n) in c.Counters)
                 if (n > 0 && KeywordOf(kind) is { } k) has.Add(k);
+            // Its own "During your turn, ~ has first strike" / "~ has deathtouch as long as it's your turn".
+            string own = Sentences(c.ShownText);
+            string name = Regex.Escape(c.FaceName(c.BackUp ? 1 : 0));
+            foreach (Match m in Regex.Matches(own, $@"(?:^|\.\s*)([^.]*?)\b(?:{name}|this creature|~) has ([^.""]+)", RegexOptions.IgnoreCase))
+                if (m.Groups[1].Value.Trim().Length > 0 || Regex.IsMatch(m.Groups[2].Value, @"\b(as long as|during)\b", RegexOptions.IgnoreCase))
+                    Grant(has, m.Groups[1].Value, m.Groups[2].Value, owner.Index, activeSeat);
             foreach (var a in owner.Battlefield.Where(o => o.AttachedTo == c.Id))
-                foreach (Match m in Regex.Matches(Flat(a.ShownText), @"\b(?:Enchanted|Equipped) creature (?:gets [+-]\d+/[+-]\d+ and )?has ([^.""]+)", RegexOptions.IgnoreCase))
-                    foreach (var k in ListOf(m.Groups[1].Value)) has.Add(k);
+            {
+                string text = Sentences(a.ShownText);
+                foreach (Match m in Regex.Matches(text, @"\b(?:Enchanted|Equipped) creature (?:gets [+-]\d+/[+-]\d+ and )?has ([^.""]+)", RegexOptions.IgnoreCase))
+                    Grant(has, Before(text, m.Index), m.Groups[1].Value, owner.Index, activeSeat);
+            }
             foreach (var s in seats)
                 foreach (var o in s.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0))
                 {
                     bool mine = s == owner;
-                    foreach (Match m in Regex.Matches(Flat(o.ShownText),
-                                 @"\b(Other )?(?:(?:nontoken )?creatures|creature tokens)( you control)? (?:get [+-]\d+/[+-]\d+ and )?have ([^.""]+)", RegexOptions.IgnoreCase))
+                    string text = Sentences(o.ShownText);
+                    foreach (Match m in Regex.Matches(text,
+                                 @"\b(Other )?(?:(?:nontoken )?creatures(?: and planeswalkers)?|creature tokens)( you control)? (?:get [+-]\d+/[+-]\d+ and )?have ([^.""]+)", RegexOptions.IgnoreCase))
                     {
                         if (m.Groups[1].Success && o.Id == c.Id) continue;                  // "Other creatures": not itself
                         if (m.Groups[2].Success && !mine) continue;                          // "you control": its owner's only
                         if (m.Value.Contains("tokens", StringComparison.OrdinalIgnoreCase) && !c.IsToken) continue;
-                        foreach (var k in ListOf(m.Groups[3].Value)) has.Add(k);
+                        Grant(has, Before(text, m.Index), m.Groups[3].Value, s.Index, activeSeat);
                     }
-                    foreach (Match m in Regex.Matches(Flat(o.ShownText), @"\bAll creatures have ([^.""]+)", RegexOptions.IgnoreCase))
-                        foreach (var k in ListOf(m.Groups[1].Value)) has.Add(k);
+                    foreach (Match m in Regex.Matches(text, @"\bAll creatures have ([^.""]+)", RegexOptions.IgnoreCase))
+                        Grant(has, Before(text, m.Index), m.Groups[1].Value, s.Index, activeSeat);
                 }
+            // "Target creature loses flying until end of turn": "-Flying" until end of turn.
+            foreach (var lost in c.TempKeywords.Where(t => t.StartsWith('-'))) has.Remove(lost[1..]);
             return Known.Where(has.Contains).ToList();
         }
 
-        private static string Flat(string text) => text.Replace("\r", " ").Replace("\n", " ");
+        /// <summary>Rules text as sentences: each line ends one ("Flying" then "Creatures you control have haste").</summary>
+        private static string Sentences(string text) =>
+            Regex.Replace(text.Replace("\r", ""), @"\s*\n\s*", ". ").Replace("..", ".");
+
+        /// <summary>What comes before the match in its sentence: "As long as it's your turn, ".</summary>
+        private static string Before(string text, int at)
+        {
+            int dot = at > 0 ? text.LastIndexOf('.', at - 1) : -1;
+            return text[(dot + 1)..at];
+        }
+
+        /// <summary>The keywords granted (<paramref name="what"/>: "lifelink", "haste as long as it's your turn"), if their condition holds.</summary>
+        private static void Grant(HashSet<string> has, string before, string what, int sourceSeat, int activeSeat)
+        {
+            string cond = before.Trim();
+            var after = Regex.Match(what, @"\s+((?:as long as|during|if)\b.*)$", RegexOptions.IgnoreCase);
+            if (after.Success) { cond = (cond + " " + after.Groups[1].Value).Trim(); what = what[..after.Index]; }
+            if (Holds(cond, sourceSeat, activeSeat) != true) return;
+            foreach (var k in ListOf(what)) has.Add(k);
+        }
+
+        /// <summary>Does the condition hold? "" yes; your turn / not your turn by <paramref name="activeSeat"/>; anything else: null (can't tell).</summary>
+        private static bool? Holds(string cond, int sourceSeat, int activeSeat)
+        {
+            string x = cond.Replace('’', '\'').Trim().TrimEnd(',', '.').Trim();
+            if (x.Length == 0) return true;
+            if (Regex.IsMatch(x, @"^(during your turn|as long as it's your turn)$", RegexOptions.IgnoreCase))
+                return activeSeat < 0 || activeSeat == sourceSeat;
+            if (Regex.IsMatch(x, @"^(during (each |an )?opponent's turns?|during your opponents' turns|as long as it's not your turn|during turns other than yours)$", RegexOptions.IgnoreCase))
+                return activeSeat >= 0 && activeSeat != sourceSeat;
+            return null;
+        }
+
 
         /// <summary>
         /// Summoning sick: a creature that came under your control this turn

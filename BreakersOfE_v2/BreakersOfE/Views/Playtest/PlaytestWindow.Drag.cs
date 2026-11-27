@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -202,6 +203,62 @@ namespace BreakersOfE.Views.Playtest
                 var pick = ModalFaceDialog.Ask(this, c.Card, FacePicture(c.Card, false), FacePicture(c.Card, true));
                 if (pick == null) return;
                 back = pick == 1;
+            }
+            // Cast from the hand or the command zone: what to tap for it (⚙ Table → Assists).
+            var castFrom = Me.ZoneOf(c);
+            // Suspend N—{cost}: cast it, or suspend it (pay the suspend cost, exile it with N time counters; that isn't casting it).
+            if (!faceDown && castFrom == Zone.Hand &&
+                System.Text.RegularExpressions.Regex.Match(c.ShownText ?? "", @"(?m)^Suspend (\d+)—((?:\{[^}]+\})+)") is { Success: true } sus)
+            {
+                int counters = int.Parse(sus.Groups[1].Value);
+                string susCost = sus.Groups[2].Value;
+                var r = MessageBox.Show(this,
+                    $"{c.ShownName} has suspend.\n\nYes: cast it for its mana cost.\nNo: suspend it: pay {susCost} and exile it with {counters} time counters " +
+                    "(one comes off at each of your upkeeps; with the last, it's cast free).",
+                    $"Cast or suspend {c.ShownName}?", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+                if (r == MessageBoxResult.Cancel) return;
+                if (r == MessageBoxResult.No)
+                {
+                    if (S.AskToPay)
+                    {
+                        var sources = Me.Battlefield
+                            .Where(o => !o.Tapped && o.MergedInto == 0 && !(o.IsCreatureNow && Keywords.IsSick(o, _game.Turn, Keywords.For(o, Me, _game.Seats, _game.ActiveSeat))))
+                            .Select(o => (Card: o, Options: Mana(o))).Where(t => t.Options.Count > 0)
+                            .Select(t => (t.Card, t.Options, Makes: t.Options.Select(op => ManaPayment.Makes(t.Card, op, Me, _game.Seats)).ToArray())).ToList();
+                        var pay = new ManaPayDialog(this, c, false, 0, new Dictionary<string, int>(Me.Mana), sources, susCost, "Pay the suspend cost");
+                        pay.ShowDialog();
+                        if (pay.Result == ManaPayDialog.Outcome.Cancel) return;
+                        if (pay.Result == ManaPayDialog.Outcome.Pay) _game.PayForSpell(Me, c, pay.Cost, pay.Taps);
+                    }
+                    if (Me.Find(c.Id) is { } toExile && Me.ZoneOf(toExile) == Zone.Hand)
+                    {
+                        _game.Move(toExile, Zone.Exile);
+                        _game.AddCounters(toExile, "time", counters);
+                        _game.Note($"{toExile.ShownName} is suspended with {counters} time counters.");
+                    }
+                    Render();
+                    return;
+                }
+            }
+            if (!faceDown && S.AskToPay && castFrom is Zone.Hand or Zone.Command && LaneOf(c, back) != Lane.Land &&
+                (ManaPayment.CostOf(c, back).Length > 0 || ManaPayment.HasX(c, back) || castFrom == Zone.Command && Me.CommanderTax(c) > 0))
+            {
+                var sources = Me.Battlefield
+                    .Where(o => !o.Tapped && o.MergedInto == 0 && !(o.IsCreatureNow && Keywords.IsSick(o, _game.Turn, Keywords.For(o, Me, _game.Seats, _game.ActiveSeat))))
+                    .Select(o => (Card: o, Options: Mana(o)))
+                    .Where(t => t.Options.Count > 0)
+                    .Select(t => (t.Card, t.Options, Makes: t.Options.Select(op => ManaPayment.Makes(t.Card, op, Me, _game.Seats)).ToArray()))
+                    .ToList();
+                // Cards on the table that make it cost more or less (The Earth Crystal, Thalia …).
+                var (change, why) = ManaPayment.CostChanges(c, back, Me, _game.Seats);
+                if (why.Count > 0) _game.Note($"{c.FaceName(back ? 1 : 0)} costs: " + string.Join(", ", why) + ".");
+                var dlg = new ManaPayDialog(this, c, back, (castFrom == Zone.Command ? Me.CommanderTax(c) : 0) + change, new Dictionary<string, int>(Me.Mana), sources);
+                dlg.ShowDialog();
+                if (dlg.Result == ManaPayDialog.Outcome.Cancel) return;
+                if (dlg.Result == ManaPayDialog.Outcome.Pay) _game.PayForSpell(Me, c, dlg.Cost, dlg.Taps);
+                if (Me.Find(c.Id) is not { } still || Me.ZoneOf(still) != castFrom) return;    // gone while paying
+                c = still;
+                if (ManaPayment.HasX(c, back)) c.ChosenX = dlg.X;                  // its effects use this X: not asked again
             }
             // From the hand: an Aura needs its target as it's cast; a mutate card may mutate (your choice).
             if (!faceDown && Me.ZoneOf(c) == Zone.Hand)

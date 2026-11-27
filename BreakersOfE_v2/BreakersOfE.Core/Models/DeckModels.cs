@@ -87,6 +87,12 @@ namespace BreakersOfE.Models
         [JsonIgnore] public int WantedCount { get; set; }
         /// <summary>Copies of this line claimed from the collection for this deck (Edit → Decks).</summary>
         [JsonIgnore] public int ClaimedCount { get; set; }
+        /// <summary>
+        /// Language of this line's copies, from the collection rows the deck claims them from
+        /// (copies not claimed count as English): "Japanese", or "English 3 · Japanese 1" when
+        /// mixed. One language other than English shows that language's picture. Not saved.
+        /// </summary>
+        [JsonIgnore] public string Language { get; set; } = CardLanguage.English;
 
         // ── Cards shared between decks (filled when the deck opens; not saved) ──
         /// <summary>How many of your OTHER decks use this card (any printing).</summary>

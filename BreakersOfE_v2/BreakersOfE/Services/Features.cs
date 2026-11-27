@@ -6,7 +6,7 @@ namespace BreakersOfE.Services
     /// </summary>
     public static class Features
     {
-        /// <summary>The playtest table (▶ Playtest on the deck pages, and its Help topic). Off until it's finished.</summary>
-        public static bool Playtest => false;
+        /// <summary>The playtest table (▶ Playtest on the deck pages, and its Help topic). Set to false to hide it from a published build.</summary>
+        public static bool Playtest => true;
     }
 }

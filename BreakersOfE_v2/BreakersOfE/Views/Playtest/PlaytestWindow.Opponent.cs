@@ -59,6 +59,7 @@ namespace BreakersOfE.Views.Playtest
             try
             {
                 deck = DeckService.Load(path);
+                if (deck != null) DeckCollectionService.FillLanguages(deck);   // their Japanese … copies too
             }
             catch (Exception ex)
             {
@@ -93,10 +94,11 @@ namespace BreakersOfE.Views.Playtest
             DeckText.Text = two ? $"{first}  against  {second}" : _deck.Name;
             _oppVisuals.Clear();
             if (opp == null) return;
-            _oppSleeve = LoadSleeve(DeckIdOf(opp));
-            string mat = S.PlaymatPath(DeckIdOf(opp));
+            _oppSleeve = LoadSleeve(SleeveOf(opp));
+            string matFile = PlaymatOf(opp);
+            string mat = S.PlaymatFilePath(matFile);
             _oppMatSource = mat.Length > 0 ? ImageCacheService.LoadBitmap(mat, 1600) : null;
-            _oppMatKey = PlaytestSettings.PlaymatKey(S.PlaymatFor(DeckIdOf(opp)));
+            _oppMatKey = PlaytestSettings.PlaymatKey(matFile);
             _oppPortrait = "\0";
             ShowOppPlaymat();
         }
@@ -107,25 +109,23 @@ namespace BreakersOfE.Views.Playtest
             ShowOppPlaymat();
         }
 
-        /// <summary>Their mat: playmat proportions, as big as their part of the table allows (farther, so smaller).</summary>
+        /// <summary>Their battlefield: the whole of their part of the table, their playmat filling it (cropped, never stretched).</summary>
         private void LayoutOppMat()
         {
-            double w = Math.Max(80, OppFieldArea.ActualWidth - 12), h = Math.Max(40, OppFieldArea.ActualHeight - 8);
-            double mw = Math.Min(w, h * MatAspect);
-            OppMatBox.Width = mw;
-            OppMatBox.Height = mw / MatAspect;
+            OppMatBox.Width = Math.Max(80, OppFieldArea.ActualWidth - 12);
+            OppMatBox.Height = Math.Max(40, OppFieldArea.ActualHeight - 8);
         }
 
         private void ShowOppPlaymat()
         {
-            OppPlaymatImage.Source = _oppMatSource == null ? null : Framed(_oppMatSource, S.FramingOf(_oppMatKey), MatAspect);
+            OppPlaymatImage.Source = _oppMatSource == null ? null : Framed(_oppMatSource, S.FramingOf(_oppMatKey), AspectOf(OppMatBox));
             OppPlaymatShade.Opacity = OppPlaymatImage.Source != null ? Math.Clamp(S.PlaymatDim, 0, 0.85) : 0;
         }
 
         /// <summary>Their cards' size: yours, shrunk as their mat is smaller than yours.</summary>
         private double OppScale()
         {
-            double mine = MatBox.ActualWidth, theirs = OppMatBox.ActualWidth;
+            double mine = MatBox.ActualHeight, theirs = OppMatBox.ActualHeight;       // by height: the sides are as wide as each other now
             return mine > 1 && theirs > 1 ? Math.Clamp(theirs / mine, 0.3, 1) : 0.6;
         }
 
@@ -254,7 +254,10 @@ namespace BreakersOfE.Views.Playtest
             double w = PileW * 0.72, h = w / CardAspect;
             bool commander = opp.Command.Count > 0 || opp.Battlefield.Concat(opp.Graveyard).Concat(opp.Exile).Concat(opp.Hand).Any(c => c.IsCommander);
             if (commander) OppPiles.Children.Add(OppPile(opp.Command.FirstOrDefault(), false, "COMMAND", w, h, () => OpenBrowser(Zone.Command, 0, opp)));
-            OppPiles.Children.Add(OppPile(opp.Exile.FirstOrDefault(), false, $"EXILE · {opp.Exile.Count}", w, h, () => OpenBrowser(Zone.Exile, 0, opp)));
+            var oppExiled = opp.Exile.Where(c => !Game.IsSuspended(c)).ToList();
+            int oppSuspended = opp.Exile.Count - oppExiled.Count;
+            OppPiles.Children.Add(OppPile(oppExiled.FirstOrDefault(), false, $"EXILE · {oppExiled.Count}" + (oppSuspended > 0 ? $" · ⏳ {oppSuspended} SUSPENDED" : ""),
+                                          w, h, () => OpenBrowser(Zone.Exile, 0, opp)));
             OppPiles.Children.Add(OppPile(opp.Graveyard.FirstOrDefault(), false, $"GRAVEYARD · {opp.Graveyard.Count}", w, h, () => OpenBrowser(Zone.Graveyard, 0, opp)));
             OppPiles.Children.Add(OppPile(opp.Library.FirstOrDefault(), !opp.TopRevealed, $"LIBRARY · {opp.Library.Count}", w, h, null, opp));
         }

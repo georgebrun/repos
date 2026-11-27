@@ -28,15 +28,23 @@ namespace BreakersOfE.Playtest
         CoinFlip,
         You,
         PlayerTwo,
+        /// <summary>The player who lost the last game (Play Again); a coin flip when there wasn't one.</summary>
+        LastLoser,
     }
 
     public sealed class PlaytestSettings
     {
-        /// <summary>Card back for your library and face-down cards: a picture in Tabletop\Sleeves ("" = the Magic card back).</summary>
+        /// <summary>Player 1's card back (library and face-down cards), whatever deck: a picture in Tabletop\Sleeves ("" = the Magic card back).</summary>
         public string Sleeve { get; set; } = "";
 
-        /// <summary>The playmat under the battlefield: a picture in Tabletop\Playmats ("" = none, just the table color).</summary>
+        /// <summary>Player 1's playmat under their battlefield: a picture in Tabletop\Playmats ("" = none, just the table color).</summary>
         public string Playmat { get; set; } = "";
+
+        /// <summary>Player 2's card back, the same kind of choice as Player 1's.</summary>
+        public string OpponentSleeve { get; set; } = "";
+
+        /// <summary>Player 2's playmat, the same kind of choice as Player 1's.</summary>
+        public string OpponentPlaymat { get; set; } = "";
 
         /// <summary>How much the playmat is darkened (0 = not at all, 0.8 = nearly black), so busy art doesn't fight the cards.</summary>
         public double PlaymatDim { get; set; } = 0.25;
@@ -45,18 +53,6 @@ namespace BreakersOfE.Playtest
         public string TableColor { get; set; } = DefaultTableColor;
 
         public const string DefaultTableColor = "#26302B";
-
-        /// <summary>
-        /// A deck's own sleeve and playmat, by its DeckId. null = the
-        /// defaults above; "" = none (the Magic card back / no playmat).
-        /// </summary>
-        public Dictionary<string, DeckLook> Decks { get; set; } = new();
-
-        public sealed class DeckLook
-        {
-            public string? Sleeve { get; set; }
-            public string? Playmat { get; set; }
-        }
 
         /// <summary>
         /// Your badge beside your life: a picture of you, the player (whichever deck
@@ -119,6 +115,15 @@ namespace BreakersOfE.Playtest
 
         /// <summary>Tapping a land or a mana stone adds its mana to your pool (a card with a choice asks which).</summary>
         public bool TapForMana { get; set; } = true;
+
+        /// <summary>Playing a card with a mana cost asks what to tap for it (a suggestion ticked; Skip plays it unpaid).</summary>
+        public bool AskToPay { get; set; } = true;
+
+        /// <summary>
+        /// Test log (while abilities are being tested): the log also says how each ability was read, and each game's
+        /// log is saved to "Playtest Logs" in the data folder when the table closes, to send for checking.
+        /// </summary>
+        public bool TestLog { get; set; } = true;
 
         /// <summary>When unspent mana empties from your pool: at the end of the turn (default), every step (the rules), or never. Omnath and the like keep theirs either way.</summary>
         public ManaEmptying ManaEmpties { get; set; } = ManaEmptying.EndOfTurn;
@@ -184,27 +189,20 @@ namespace BreakersOfE.Playtest
             }
         }
 
-        /// <summary>This deck's own look, if it has one.</summary>
-        public DeckLook? LookOf(string? deckId) =>
-            !string.IsNullOrEmpty(deckId) && Decks.TryGetValue(deckId, out var l) ? l : null;
-
-        /// <summary>The sleeve a deck plays in (its own, else the default): a file name, "" = the Magic card back.</summary>
-        public string SleeveFor(string? deckId) => LookOf(deckId)?.Sleeve ?? Sleeve;
-
-        /// <summary>The playmat a deck plays on (its own, else the default): a file name, "" = none.</summary>
-        public string PlaymatFor(string? deckId) => LookOf(deckId)?.Playmat ?? Playmat;
-
         /// <summary>Your badge picture's full path, or "" (none, or the file is gone).</summary>
-        public string BadgePath() => PicturePath(AppFolderService.BadgeImagesFolder, Badge);
+        public string BadgePath() => BadgeFilePath(Badge);
 
         /// <summary>Player 2's badge picture's full path, or "".</summary>
-        public string OpponentBadgePath() => PicturePath(AppFolderService.BadgeImagesFolder, OpponentBadge);
+        public string OpponentBadgePath() => BadgeFilePath(OpponentBadge);
 
-        /// <summary>The sleeve picture's full path, or "" for the Magic card back (also when the file is gone).</summary>
-        public string SleevePath(string? deckId = null) => PicturePath(AppFolderService.SleeveImagesFolder, SleeveFor(deckId));
+        /// <summary>A badge picture's full path by its file name, or "".</summary>
+        public string BadgeFilePath(string file) => PicturePath(AppFolderService.BadgeImagesFolder, file);
 
-        /// <summary>The playmat picture's full path, or "" for none (also when the file is gone).</summary>
-        public string PlaymatPath(string? deckId = null) => PicturePath(AppFolderService.PlaymatImagesFolder, PlaymatFor(deckId));
+        /// <summary>A sleeve picture's full path by its file name, or "" (the Magic card back, or the file is gone).</summary>
+        public string SleeveFilePath(string file) => PicturePath(AppFolderService.SleeveImagesFolder, file);
+
+        /// <summary>A playmat picture's full path by its file name, or "" (none, or the file is gone).</summary>
+        public string PlaymatFilePath(string file) => PicturePath(AppFolderService.PlaymatImagesFolder, file);
 
         private static string PicturePath(string folder, string name)
         {

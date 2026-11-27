@@ -52,6 +52,7 @@ namespace BreakersOfE.Views.Playtest
         {
             InitializeComponent();
             _deck = deck;
+            DeckCollectionService.FillLanguages(deck);   // a Japanese … copy shows its own language's picture
             _layouts = PlaytestDecks.Layouts(deck);
             _loyalties = PlaytestDecks.Loyalties(deck);
             ManaSources.Register(PlaytestDecks.Produced(deck));
@@ -85,6 +86,7 @@ namespace BreakersOfE.Views.Playtest
                 LogList.ScrollIntoView(line);
             };
             _game.ShowReminders = S.ShowReminders;
+            _game.TestLog = S.TestLog;
             _game.Reminded += list =>                                     // combat's "whenever … attacks / blocks / dies"
             {
                 _reminders.AddRange(list);
@@ -104,13 +106,16 @@ namespace BreakersOfE.Views.Playtest
                 if (_oppDeck != null) SeatOpponent(_oppDeck);           // Player 2 across the table
                 if (_game.Seats.Count > 1)
                 {
+                    bool loserKnown = S.GoesFirst == FirstPlayer.LastLoser && _lastLoser is 0 or 1;
                     int first = S.GoesFirst switch
                     {
                         FirstPlayer.You => 0,
                         FirstPlayer.PlayerTwo => 1,
+                        FirstPlayer.LastLoser when loserKnown => _lastLoser,
                         _ => System.Security.Cryptography.RandomNumberGenerator.GetInt32(2),
                     };
-                    _game.ChooseFirst(first, S.GoesFirst == FirstPlayer.CoinFlip ? "Coin flip" : "Who goes first");
+                    _game.ChooseFirst(first, S.GoesFirst == FirstPlayer.CoinFlip || (S.GoesFirst == FirstPlayer.LastLoser && !loserKnown) ? "Coin flip"
+                                           : S.GoesFirst == FirstPlayer.LastLoser ? "The player who lost the last game goes first" : "Who goes first");
                 }
             }
             else
@@ -139,11 +144,12 @@ namespace BreakersOfE.Views.Playtest
         /// <summary>The table's settings (after the ⚙ Table window, and at the start).</summary>
         private void ApplySettings()
         {
-            _sleeve = LoadSleeve(MyDeckId);                               // the near-side player's deck's look
+            _sleeve = LoadSleeve(SleeveOf(_game is null || _game.Seats.Count == 0 ? null : Me));   // the near-side player's look
             TableBorder.Background = TableBrush(S.TableColor);
-            string mat = S.PlaymatPath(MyDeckId);
+            string matFile = PlaymatOf(_game is null || _game.Seats.Count == 0 ? null : Me);
+            string mat = S.PlaymatFilePath(matFile);
             _matSource = mat.Length > 0 ? ImageCacheService.LoadBitmap(mat, 2400) : null;
-            _matKey = PlaytestSettings.PlaymatKey(S.PlaymatFor(MyDeckId));
+            _matKey = PlaytestSettings.PlaymatKey(matFile);
             ShowPlaymat();
             if (_game is not null) ShowOpponentLook();
             if (_game is not null) _game.ManaEmpties = S.ManaEmpties;
@@ -164,7 +170,7 @@ namespace BreakersOfE.Views.Playtest
         private void Area_SizeChanged(object sender, SizeChangedEventArgs e) => Render();
 
         /// <summary>The battlefield's shape (width ÷ height): what the playmat is fitted to.</summary>
-        internal double FieldAspect => MatAspect;
+        internal double FieldAspect => AspectOf(MatBox);
 
         // ── The playmat: the chosen part of the picture (Fit…), filling the battlefield ──
         private BitmapSource? _matSource;
@@ -231,21 +237,28 @@ namespace BreakersOfE.Views.Playtest
             return new SolidColorBrush((Color)ColorConverter.ConvertFromString(PlaytestSettings.DefaultTableColor));
         }
 
-        private static ImageSource LoadSleeve(string? deckId)
+        /// <summary>A sleeve picture (by file name) framed as a card back; "" = the Magic card back.</summary>
+        private static ImageSource LoadSleeve(string file)
         {
-            string p = S.SleevePath(deckId);
+            string p = S.SleeveFilePath(file);
             if (p.Length == 0) return CardPictures.CardBack;
             var bmp = ImageCacheService.LoadBitmap(p, 800);
             if (bmp == null) return CardPictures.CardBack;
-            return Framed(bmp, S.FramingOf(PlaytestSettings.SleeveKey(S.SleeveFor(deckId))), CardAspect, Brushes.Black);
+            return Framed(bmp, S.FramingOf(PlaytestSettings.SleeveKey(file)), CardAspect, Brushes.Black);
         }
+
+        /// <summary>A seat's sleeve file: each player has their own (Player 1, Player 2), whatever deck they play.</summary>
+        private static string SleeveOf(Seat? s) => s != null && s.Index > 0 ? S.OpponentSleeve : S.Sleeve;
+
+        /// <summary>A seat's playmat file: each player's own.</summary>
+        private static string PlaymatOf(Seat? s) => s != null && s.Index > 0 ? S.OpponentPlaymat : S.Playmat;
 
         /// <summary>The picture for a card as it shows now: the sleeve while face down (or while loading).</summary>
         private ImageSource Picture(GameCard c, bool hidden = false)
         {
             if (hidden || c.FaceDown) return _sleeve;
             bool back = c.BackUp && c.HasBack;
-            string key = back ? "B:" + c.Card.ImageBackUrl : "F:" + c.ScryfallId + "|" + c.Card.ImageNormalUrl;
+            string key = PicKey(c.Card, back);
             if (_pics.TryGetValue(key, out var pic)) return pic;
             if (_loading.Add(key)) _ = LoadAsync(key, c.Card, back);
             return _sleeve;
@@ -254,24 +267,36 @@ namespace BreakersOfE.Views.Playtest
         /// <summary>Front picture of a card that isn't on the table (the modal-face chooser).</summary>
         private ImageSource FacePicture(DeckCard card, bool back)
         {
-            string key = back ? "B:" + card.ImageBackUrl : "F:" + card.ScryfallId + "|" + card.ImageNormalUrl;
+            string key = PicKey(card, back);
             if (_pics.TryGetValue(key, out var pic)) return pic;
             if (_loading.Add(key)) _ = LoadAsync(key, card, back);
             return _sleeve;
         }
+
+        /// <summary>Picture key: the printing, its face and (a Japanese … copy) its language.</summary>
+        private static string PicKey(DeckCard card, bool back)
+        {
+            string lang = CardLanguage.ScryfallCode(card.Language);
+            return (back ? "B:" + card.ImageBackUrl : "F:" + card.ScryfallId + "|" + card.ImageNormalUrl) + (lang.Length > 0 ? "|" + lang : "");
+        }
+
+        /// <summary>The line's language picture (its copies come from a Japanese … collection row), or null.</summary>
+        internal static Task<System.Windows.Media.Imaging.BitmapImage?> LanguagePicture(DeckCard card, bool back, int width) =>
+            ImageCacheService.GetLanguagePictureAsync(card.ScryfallId, card.SetCode, card.CollectorNumber, card.Language, back, width);
 
         private async Task LoadAsync(string key, DeckCard card, bool back)
         {
             ImageSource? pic = null;
             try
             {
-                if (back)
+                pic = await LanguagePicture(card, back, 300);
+                if (pic == null && back)
                 {
                     if (!string.IsNullOrEmpty(card.LocalImageBackPath) && System.IO.File.Exists(card.LocalImageBackPath))
                         pic = await Task.Run(() => ImageCacheService.LoadBitmap(card.LocalImageBackPath, 300));
                     pic ??= await ImageCacheService.GetPictureAsync(null, card.ImageBackUrl, 300);
                 }
-                else
+                else if (pic == null)
                 {
                     pic = await ImageCacheService.GetPictureAsync(card.ScryfallId, card.ImageNormalUrl, 300);
                     if (pic == null && !string.IsNullOrEmpty(card.LocalImagePath) && System.IO.File.Exists(card.LocalImagePath))
@@ -301,9 +326,13 @@ namespace BreakersOfE.Views.Playtest
         }
 
         // ── Drawing the table ────────────────────────────────────────────
+        /// <summary>A reveal window is open: the table holds still, so the cards move when it closes (everyone sees them go).</summary>
+        private bool _holdTable;
+
         private void Render()
         {
             if (_game == null || _game.Seats.Count == 0) return;
+            if (_holdTable) return;
             if (_drag?.Started == true) return;          // not mid-drag: the dragged card's place would jump
             _visuals.Clear();
             if (_selectedId != 0 && Find(_selectedId) == null) _selectedId = 0;    // gone (a token left, or Undo)
@@ -396,7 +425,26 @@ namespace BreakersOfE.Views.Playtest
             // Power and toughness when counters or until-end-of-turn changes make them differ from what's printed.
             // A printed * the table counted (Tarmogoyf, a Lhurgoyf) shows too, so you can see what it made of it.
             bool starred = c.IsCreatureNow && c.HasStar && (c.StarPower != null || c.StarToughness != null);
-            if (!hidden && !c.FaceDown && (c.PowerToughnessChanged || starred) && c.PowerNow is int pw && c.ToughnessNow is int tn)
+            // Another player's card under this player's control (Gix): whose it is, along the bottom.
+            if (!hidden && c.OwnerSeat >= 0 && c.OwnerSeat != c.Seat && c.OwnerSeat < _game.Seats.Count)
+                grid.Children.Add(new Border
+                {
+                    VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(w * 0.03, 0, 0, h * 0.015),
+                    Padding = new Thickness(5, 0, 5, 1), CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(Color.FromArgb(235, 90, 30, 90)),
+                    BorderBrush = Brushes.White, BorderThickness = new Thickness(1), IsHitTestVisible = false,
+                    Child = new TextBlock { Text = "OWNER: " + _game.Seats[c.OwnerSeat].Name.ToUpperInvariant(), Foreground = Brushes.White, FontWeight = FontWeights.Bold, FontSize = Math.Max(8, w * 0.07) },
+                });
+            // Made a creature (Nissa's lands): its P/T, and a LAND tag at the top so it's plain it's both.
+            bool animated = c.Animated.Length > 0;
+            if (!hidden && !c.FaceDown && animated && c.FaceType(c.BackUp ? 1 : 0).Contains("Land", StringComparison.OrdinalIgnoreCase))
+                grid.Children.Add(new Border
+                {
+                    VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, h * 0.02, 0, 0),
+                    Padding = new Thickness(6, 0, 6, 1), CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(Color.FromArgb(235, 70, 55, 30)),
+                    BorderBrush = Brushes.White, BorderThickness = new Thickness(1), IsHitTestVisible = false,
+                    Child = new TextBlock { Text = "LAND · CREATURE", Foreground = Brushes.White, FontWeight = FontWeights.Bold, FontSize = Math.Max(8, w * 0.08) },
+                });
+            if (!hidden && !c.FaceDown && (c.PowerToughnessChanged || starred || animated || c.IsToken && c.IsCreatureNow) && c.PowerNow is int pw && c.ToughnessNow is int tn)
             {
                 int boost = c.PowerMod + c.ToughnessMod +
                             2 * (c.Counters.GetValueOrDefault("+1/+1") - c.Counters.GetValueOrDefault("-1/-1"));     // up: green, down: red
@@ -506,14 +554,29 @@ namespace BreakersOfE.Views.Playtest
             // Graveyard and exile: the last card put there.
             FillTopCard(GraveyardSlot, Me.Graveyard, Zone.Graveyard, w, h);
             GraveyardText.Text = $"GRAVEYARD · {Me.Graveyard.Count}";
-            FillTopCard(ExileSlot, Me.Exile, Zone.Exile, w, h);
-            ExileText.Text = $"EXILE · {Me.Exile.Count}";
+            // Exile, apart from suspended cards: those sit beside it with their time counters.
+            var suspended = Me.Exile.Where(Game.IsSuspended).ToList();
+            var exiled = Me.Exile.Where(c => !Game.IsSuspended(c)).ToList();
+            FillTopCard(ExileSlot, exiled, Zone.Exile, w, h);
+            ExileText.Text = $"EXILE · {exiled.Count}";
+            SuspendSlot.Children.Clear();
+            SuspendPile.Visibility = suspended.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var c in suspended)
+            {
+                var v = CardVisual(c, w, h);
+                Hook(v, c, Zone.Exile);
+                var spot = new Grid { Margin = new Thickness(2, 0, 2, 0) };
+                spot.Children.Add(v);
+                spot.Children.Add(TimeBadge(c));
+                SuspendSlot.Children.Add(spot);
+            }
+            SuspendText.Text = suspended.Count == 1 ? "SUSPENDED" : $"SUSPENDED · {suspended.Count}";
 
             // Command zone: commanders waiting, with their tax.
             CommandSlot.Children.Clear();
             bool any = Me.Command.Count > 0 || Me.Battlefield.Concat(Me.Graveyard).Concat(Me.Exile).Concat(Me.Hand).Concat(Me.Library)
                                                 .Any(c => c.IsCommander);
-            CommandPile.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
+            CommandPile.Visibility = any || Me.Emblems.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             foreach (var c in Me.Command)
             {
                 var v = CardVisual(c, w, h);
@@ -521,11 +584,34 @@ namespace BreakersOfE.Views.Playtest
                 Hook(v, c, Zone.Command);
                 CommandSlot.Children.Add(v);
             }
-            if (Me.Command.Count == 0) CommandSlot.Children.Add(EmptySlot(w, h));
+            if (Me.Command.Count == 0 && any) CommandSlot.Children.Add(EmptySlot(w, h));
+            // Emblems live in the command zone: one chip each, the text on it (and in full on hover).
+            foreach (var em in Me.Emblems)
+                CommandSlot.Children.Add(new Border
+                {
+                    Width = w, MinHeight = h * 0.5, Margin = new Thickness(2, 0, 2, 0), Padding = new Thickness(4), CornerRadius = new CornerRadius(6),
+                    Background = new SolidColorBrush(Color.FromArgb(235, 60, 45, 90)), BorderBrush = Brushes.Gold, BorderThickness = new Thickness(1),
+                    ToolTip = "Emblem: " + em, VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock { Text = "★ EMBLEM\n" + em, Foreground = Brushes.White, FontSize = 9.5, TextWrapping = TextWrapping.Wrap },
+                });
             var taxes = Me.Command.Concat(Me.Battlefield).Concat(Me.Graveyard).Concat(Me.Exile)
                           .Where(c => c.IsCommander && Me.CommanderTax(c) > 0).ToList();
             CommandText.Text = taxes.Count == 0 ? "COMMAND ZONE"
                 : "TAX " + string.Join(" · ", taxes.Select(c => $"+{Me.CommanderTax(c)}"));
+        }
+
+        /// <summary>A suspended card's time counters, big on the card: "⏳ 3".</summary>
+        private static FrameworkElement TimeBadge(GameCard c)
+        {
+            int left = c.Counters.Where(kv => kv.Key.Equals("time", StringComparison.OrdinalIgnoreCase)).Sum(kv => kv.Value);
+            return new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(0xE6, 0x1E, 0x3A, 0x8A)), CornerRadius = new CornerRadius(9),
+                BorderBrush = Brushes.White, BorderThickness = new Thickness(1.5), Padding = new Thickness(7, 1, 7, 2),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
+                Child = new TextBlock { Text = $"⏳ {left}", Foreground = Brushes.White, FontWeight = FontWeights.Bold, FontSize = 14 },
+                ToolTip = $"{left} time counter{(left == 1 ? "" : "s")}",
+            };
         }
 
         private void FillTopCard(Grid slot, List<GameCard> pile, Zone zone, double w, double h)

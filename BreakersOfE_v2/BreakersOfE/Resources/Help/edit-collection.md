@@ -29,6 +29,8 @@ Double-click a cell of a collection row:
 - **Notes** and **Storage**: type text, e.g. where the card is kept.
 - **Fav**: mark or unmark a favorite.
 - **Finish**, **Language**, **Condition**: pick from a list. This moves copies to the matching row; if the row has more than one free copy, BoE asks how many.
+- **Cards in another language** (Japanese, German, Korean …): each language is a row of its own, so five English and two Japanese copies of a card are two rows. A row in another language shows that language's picture when Scryfall has it (in the card details and the gallery), kept in your CardImages folder; when Scryfall hasn't got that printing in that language, or you're offline, the English picture shows. Cards printed only in Japanese (War of the Spark's alternate-art planeswalkers, the Japanese Mystical Archive) are printings of their own in the pool: add those, not the regular card marked Japanese.
+- **Languages in decks**: a deck line takes its language from the collection rows it claims its copies from, so a Japanese Mountain added from its Japanese row shows the Japanese picture in the deck grid, gallery, card details and the playtest table (tokens too). The deck's **Language** column says which ("English 3 · Japanese 1" when a line mixes them; a mixed line shows the English picture). Copies not taken from your collection count as English. When Scryfall says a printing isn't in that language, BoE asks again after 30 days.
 
 Right-click a row for the same and more: **Set quantity…**, **Change Finish / Language / Condition**, **Edit Notes…**, **Edit Storage…**, **Mark as Favorite**.
 
