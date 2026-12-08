@@ -27,7 +27,8 @@ namespace BreakersOfE.Views.Playtest
         /// <summary>The cards picked, in the order clicked (empty: none, or cancelled).</summary>
         internal IReadOnlyList<int> Picked => _picked;
 
-        internal CardPickWindow(Window owner, string title, string prompt, IReadOnlyList<GameCard> cards, int min, int max, string orderNote = "")
+        internal CardPickWindow(Window owner, string title, string prompt, IReadOnlyList<GameCard> cards, int min, int max, string orderNote = "",
+                                Func<GameCard, string>? caption = null, Func<GameCard, (string Section, string Part)>? groupOf = null)
         {
             _min = Math.Max(0, Math.Min(min, cards.Count));
             _max = Math.Max(_min, Math.Min(max, cards.Count));
@@ -68,8 +69,30 @@ namespace BreakersOfE.Views.Playtest
             root.Children.Add(buttons);
 
             var row = new WrapPanel { MaxWidth = Math.Max(4, Math.Min(cards.Count, 6)) * (CardW + 12) };
+            if (groupOf != null) row.MaxWidth = 6 * (CardW + 12);
+            string lastSection = "\0", lastPart = "\0";
             foreach (var c in cards)
             {
+                // Sections ("Basic lands", "Nonbasic lands") and their parts ("Tapped · 3", a line, "Untapped · 2"), each on its own row.
+                if (groupOf != null)
+                {
+                    var (section, part) = groupOf(c);
+                    if (section != lastSection)
+                    {
+                        row.Children.Add(new TextBlock { Text = section, FontSize = 15, FontWeight = FontWeights.SemiBold, Width = row.MaxWidth, Margin = new Thickness(6, lastSection == "\0" ? 0 : 14, 0, 2) });
+                        lastSection = section; lastPart = "\0";
+                    }
+                    if (part != lastPart)
+                    {
+                        if (lastPart != "\0")
+                            row.Children.Add(new Border { Height = 2, Width = row.MaxWidth - 12, Margin = new Thickness(6, 6, 6, 6), Background = new SolidColorBrush(Color.FromArgb(0x90, 0x90, 0x90, 0x90)) });
+                        int n = cards.Count(o => groupOf(o) == (section, part));
+                        var label = new TextBlock { Text = $"{part} · {n}", FontSize = 12, FontWeight = FontWeights.SemiBold, Width = row.MaxWidth, Margin = new Thickness(6, 2, 0, 2) };
+                        label.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+                        row.Children.Add(label);
+                        lastPart = part;
+                    }
+                }
                 var img = new Image { Width = CardW, Height = CardW * 680.0 / 488.0, Stretch = Stretch.Fill, Source = CardPictures.CardBack };
                 RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
                 var grid = new Grid();
@@ -84,7 +107,8 @@ namespace BreakersOfE.Views.Playtest
                 var frame = new Border { CornerRadius = new CornerRadius(8), ClipToBounds = true, Child = grid, BorderBrush = Brushes.Gold, BorderThickness = new Thickness(0), Cursor = Cursors.Hand, ToolTip = c.ShownName };
                 var box = new StackPanel { Margin = new Thickness(6) };
                 box.Children.Add(frame);
-                box.Children.Add(new TextBlock { Text = c.ShownName, FontSize = 12, Width = CardW, TextTrimming = TextTrimming.CharacterEllipsis, TextAlignment = TextAlignment.Center, Margin = new Thickness(0, 4, 0, 0) });
+                box.Children.Add(new TextBlock { Text = caption?.Invoke(c) ?? c.ShownName, FontSize = 12, Width = CardW, TextWrapping = caption != null ? TextWrapping.Wrap : TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, TextAlignment = TextAlignment.Center, Margin = new Thickness(0, 4, 0, 0) });
+                if (c.Tapped && caption != null) img.Opacity = 0.75;                     // tapped: a little dimmer (the caption says so)
                 int id = c.Id;
                 frame.MouseLeftButtonUp += (_, _) => Toggle(id);
                 _tiles[id] = (frame, order);

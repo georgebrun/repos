@@ -89,6 +89,16 @@ namespace BreakersOfE.Views.Playtest
             _game.TestLog = S.TestLog;
             _game.Reminded += list =>                                     // combat's "whenever … attacks / blocks / dies"
             {
+                // A trigger that must happen ("When ~ enters, create a Monster Role token attached to it": no "may", no target
+                // or choice) is done by the table straight away; the rest wait in the bar.
+                foreach (var r in list.ToList())
+                    if (MustDo(r) is { } now)
+                    {
+                        list.Remove(r);
+                        var rem = r;
+                        Dispatcher.BeginInvoke(new Action(() => { if (_game.FindAny(rem.Card.Id) is { } live) UseAbility(live, now); }),
+                                               System.Windows.Threading.DispatcherPriority.Background);
+                    }
                 _reminders.AddRange(list);
                 RenderReminders();
             };
@@ -277,7 +287,7 @@ namespace BreakersOfE.Views.Playtest
         private static string PicKey(DeckCard card, bool back)
         {
             string lang = CardLanguage.ScryfallCode(card.Language);
-            return (back ? "B:" + card.ImageBackUrl : "F:" + card.ScryfallId + "|" + card.ImageNormalUrl) + (lang.Length > 0 ? "|" + lang : "");
+            return (back ? "B:" + (string.IsNullOrEmpty(card.ImageBackUrl) ? card.ScryfallId : card.ImageBackUrl) : "F:" + card.ScryfallId + "|" + card.ImageNormalUrl) + (lang.Length > 0 ? "|" + lang : "");
         }
 
         /// <summary>The line's language picture (its copies come from a Japanese … collection row), or null.</summary>
@@ -309,12 +319,21 @@ namespace BreakersOfE.Views.Playtest
             }
             await Dispatcher.InvokeAsync(() =>
             {
+                // A token with no real picture (Scryfall's "failed to upload" stand-in, or none came): its slip, as printed.
+                if ((card.IsToken || card.IsTokenLine) && (pic == null || PlaytestDecks.NoRealPicture(card.ScryfallId)))
+                    pic = SlipPrinter.Picture(SlipSource(card), back ? 1 : 0) ?? pic;
                 _pics[key] = pic ?? CardPictures.NotFound;
                 _loading.Remove(key);
                 QueueRender();
                 PicturesArrived?.Invoke();
             });
         }
+
+        /// <summary>
+        /// What a token's slip is made from: the pool's token (its colors and layout) when there is one, else the deck line.
+        /// </summary>
+        private static object SlipSource(DeckCard card) =>
+            PlaytestDecks.AllTokens().FirstOrDefault(t => string.Equals(t.ScryfallId, card.ScryfallId, StringComparison.OrdinalIgnoreCase)) as object ?? card;
 
         /// <summary>Many pictures arrive at once: draw once for all of them.</summary>
         private void QueueRender()
@@ -389,97 +408,125 @@ namespace BreakersOfE.Views.Playtest
                 BorderThickness = new Thickness(c.Id == _selectedId ? 3 : c.Id == _hoverId ? 2 : 0),
                 BorderBrush = c.Id == _selectedId ? Brushes.Gold : new SolidColorBrush(Color.FromArgb(200, 255, 255, 255)),
             });
-            if (!hidden && c.Counters.Count > 0)
+            // Nothing covers the card's name or rules text: tags and counters sit on its picture (the art), and only its
+            // power/toughness or loyalty shows over the printed box, bottom right.
+            bool walkerBox = !c.IsCreatureNow && (c.TypeNow.Contains("Planeswalker", StringComparison.OrdinalIgnoreCase) || c.TypeNow.Contains("Battle", StringComparison.OrdinalIgnoreCase));
+            string boxKind = c.TypeNow.Contains("Battle", StringComparison.OrdinalIgnoreCase) ? "Defense" : "Loyalty";
+            if (!hidden && !c.FaceDown)
             {
-                grid.Children.Add(new Border
+                // Counters (and damage) as chips down the right of the picture.
+                var chips = new StackPanel
                 {
-                    VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Stretch,
-                    Margin = new Thickness(4, 0, 4, h * 0.12), Padding = new Thickness(4, 1, 4, 1),
-                    CornerRadius = new CornerRadius(6), Background = new SolidColorBrush(Color.FromArgb(225, 20, 20, 20)),
-                    Child = new TextBlock
-                    {
-                        Text = c.CountersText, Foreground = Brushes.White, FontWeight = FontWeights.SemiBold,
-                        FontSize = Math.Max(10, w * 0.11), TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center,
-                    },
-                });
-            }
-            if (!hidden && c.IsToken)
-                grid.Children.Add(Badge("TOKEN", w, top: true));
-            if (c.FaceDown && !hidden)
-                grid.Children.Add(Badge("FACE DOWN", w, top: true));
-            if (!hidden && c.Damage > 0)
-            {
-                bool lethal = c.ToughnessNow is int t && c.Damage >= t;
-                grid.Children.Add(new Border
+                    HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(0, h * 0.22, w * 0.03, 0), IsHitTestVisible = true,
+                };
+                foreach (var kv in c.Counters.Where(k => k.Value > 0 && !(walkerBox && k.Key.Equals(boxKind, StringComparison.OrdinalIgnoreCase))))
+                    chips.Children.Add(CounterChip(kv.Key, kv.Value, w));
+                if (c.Damage > 0)
                 {
-                    VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
-                    Padding = new Thickness(6, 1, 6, 2), CornerRadius = new CornerRadius(6),
-                    Background = new SolidColorBrush(lethal ? Color.FromArgb(235, 190, 30, 30) : Color.FromArgb(230, 150, 60, 20)),
-                    Child = new TextBlock
-                    {
-                        Text = $"{c.Damage} damage" + (lethal ? " · lethal" : ""), Foreground = Brushes.White,
-                        FontSize = Math.Max(10, w * 0.11), FontWeight = FontWeights.Bold,
-                    },
-                });
+                    bool lethal = c.ToughnessNow is int t && c.Damage >= t;
+                    chips.Children.Add(Chip("✸", c.Damage.ToString(), lethal ? Color.FromArgb(240, 190, 30, 30) : Color.FromArgb(235, 150, 60, 20), w,
+                                            $"{c.Damage} damage marked" + (lethal ? " (lethal)" : "")));
+                }
+                if (chips.Children.Count > 0) grid.Children.Add(chips);
             }
+            // Tags along the bottom of the picture: token, face down, land · creature, owner, combat.
+            var tags = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(w * 0.05, h * 0.455, w * 0.05, 0), IsHitTestVisible = false };
+            if (!hidden && c.IsToken) tags.Children.Add(PicTag("TOKEN", Color.FromArgb(225, 30, 30, 30), w));
+            if (c.FaceDown && !hidden) tags.Children.Add(PicTag("FACE DOWN", Color.FromArgb(225, 30, 30, 30), w));
+            bool animated = c.Animated.Length > 0;
+            if (!hidden && !c.FaceDown && animated && c.FaceType(c.BackUp ? 1 : 0).Contains("Land", StringComparison.OrdinalIgnoreCase))
+                tags.Children.Add(PicTag("LAND · CREATURE", Color.FromArgb(235, 70, 55, 30), w));
+            // Another player's card under this player's control (Gix): whose it is.
+            if (!hidden && c.OwnerSeat >= 0 && c.OwnerSeat != c.Seat && c.OwnerSeat < _game.Seats.Count)
+                tags.Children.Add(PicTag("OWNER: " + _game.Seats[c.OwnerSeat].Name.ToUpperInvariant(), Color.FromArgb(235, 90, 30, 90), w));
+            if (!hidden && CombatMark(c) is { Length: > 0 } mark)
+                tags.Children.Add(PicTag(mark, c.Blocking != 0 ? Color.FromArgb(230, 30, 70, 140) : Color.FromArgb(230, 160, 30, 30), w));
+            if (tags.Children.Count > 0) grid.Children.Add(tags);
             // Power and toughness when counters or until-end-of-turn changes make them differ from what's printed.
             // A printed * the table counted (Tarmogoyf, a Lhurgoyf) shows too, so you can see what it made of it.
             bool starred = c.IsCreatureNow && c.HasStar && (c.StarPower != null || c.StarToughness != null);
-            // Another player's card under this player's control (Gix): whose it is, along the bottom.
-            if (!hidden && c.OwnerSeat >= 0 && c.OwnerSeat != c.Seat && c.OwnerSeat < _game.Seats.Count)
-                grid.Children.Add(new Border
-                {
-                    VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(w * 0.03, 0, 0, h * 0.015),
-                    Padding = new Thickness(5, 0, 5, 1), CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(Color.FromArgb(235, 90, 30, 90)),
-                    BorderBrush = Brushes.White, BorderThickness = new Thickness(1), IsHitTestVisible = false,
-                    Child = new TextBlock { Text = "OWNER: " + _game.Seats[c.OwnerSeat].Name.ToUpperInvariant(), Foreground = Brushes.White, FontWeight = FontWeights.Bold, FontSize = Math.Max(8, w * 0.07) },
-                });
-            // Made a creature (Nissa's lands): its P/T, and a LAND tag at the top so it's plain it's both.
-            bool animated = c.Animated.Length > 0;
-            if (!hidden && !c.FaceDown && animated && c.FaceType(c.BackUp ? 1 : 0).Contains("Land", StringComparison.OrdinalIgnoreCase))
-                grid.Children.Add(new Border
-                {
-                    VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, h * 0.02, 0, 0),
-                    Padding = new Thickness(6, 0, 6, 1), CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(Color.FromArgb(235, 70, 55, 30)),
-                    BorderBrush = Brushes.White, BorderThickness = new Thickness(1), IsHitTestVisible = false,
-                    Child = new TextBlock { Text = "LAND · CREATURE", Foreground = Brushes.White, FontWeight = FontWeights.Bold, FontSize = Math.Max(8, w * 0.08) },
-                });
             if (!hidden && !c.FaceDown && (c.PowerToughnessChanged || starred || animated || c.IsToken && c.IsCreatureNow) && c.PowerNow is int pw && c.ToughnessNow is int tn)
             {
-                int boost = c.PowerMod + c.ToughnessMod +
-                            2 * (c.Counters.GetValueOrDefault("+1/+1") - c.Counters.GetValueOrDefault("-1/-1"));     // up: green, down: red
-                grid.Children.Add(new Border
-                {
-                    VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Right,
-                    Margin = new Thickness(0, 0, w * 0.03, h * 0.015), Padding = new Thickness(6, 1, 6, 2), CornerRadius = new CornerRadius(6),
-                    Background = new SolidColorBrush(boost > 0 ? Color.FromArgb(240, 30, 120, 50)
-                                                   : boost < 0 ? Color.FromArgb(240, 170, 40, 40) : Color.FromArgb(240, 120, 95, 20)),
-                    BorderBrush = Brushes.White, BorderThickness = new Thickness(1),
-                    ToolTip = starred && c.PowerMod == 0 && c.ToughnessMod == 0 && !c.PowerToughnessChanged
+                int printedP = int.TryParse(c.Card.Power, out int pp) ? pp : pw, printedT = int.TryParse(c.Card.Toughness, out int pt) ? pt : tn;
+                int boost = (pw - printedP) + (tn - printedT);                    // up: green, down: red
+                grid.Children.Add(BoxBadge($"{pw}/{tn}", boost, w, h,
+                    starred && c.PowerMod == 0 && c.ToughnessMod == 0 && !c.PowerToughnessChanged
                         ? $"Its * counted by the table from its rules text ({c.Card.Power}/{c.Card.Toughness} printed)"
                         : c.PowerMod != 0 || c.ToughnessMod != 0
                         ? $"Until end of turn: {(c.PowerMod >= 0 ? "+" : "")}{c.PowerMod}/{(c.ToughnessMod >= 0 ? "+" : "")}{c.ToughnessMod}"
-                        : "With its counters",
-                    Child = new TextBlock
-                    {
-                        Text = $"{pw}/{tn}", Foreground = Brushes.White, FontWeight = FontWeights.Bold,
-                        FontSize = Math.Max(11, w * 0.13),
-                    },
-                });
+                        : "With its counters"));
+            }
+            // A planeswalker's loyalty (a battle's defense) over its printed box, as it is now.
+            if (!hidden && !c.FaceDown && walkerBox && (c.Counters.ContainsKey(boxKind) || c.EntersWith != null))
+            {
+                int now = c.Counters.GetValueOrDefault(boxKind);
+                int printed = c.EntersWith?.Count ?? now;
+                grid.Children.Add(BoxBadge(now.ToString(), now - printed, w, h, $"{boxKind}: {now} (printed {printed})"));
             }
             if (!hidden && !c.FaceDown && S.ShowKeywords && c.IsCreatureNow && Me.ZoneOf(c) == Zone.Battlefield)
                 AddKeywordBadges(grid, c, w, h);
-            if (!hidden && CombatMark(c) is { Length: > 0 } mark)
-            {
-                var cb = Badge(mark, w, top: false);
-                cb.Background = new SolidColorBrush(c.Blocking != 0 ? Color.FromArgb(230, 30, 70, 140) : Color.FromArgb(230, 160, 30, 30));
-                cb.Margin = new Thickness(0, 0, 0, h * 0.30);
-                grid.Children.Add(cb);
-            }
             double angle = (c.Tapped ? 90 : 0) + (c.Flipped ? 180 : 0);
             if (angle != 0) grid.RenderTransform = new RotateTransform(angle, w / 2, h / 2);
             grid.Tag = c.Id;
             return grid;
+        }
+
+        /// <summary>The number over the printed P/T or loyalty box (bottom right): green when up, red when down.</summary>
+        private static Border BoxBadge(string text, int change, double w, double h, string tip) => new()
+        {
+            VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 0, w * 0.03, h * 0.015), Padding = new Thickness(6, 1, 6, 2), CornerRadius = new CornerRadius(6),
+            Background = new SolidColorBrush(change > 0 ? Color.FromArgb(240, 30, 120, 50) : change < 0 ? Color.FromArgb(240, 170, 40, 40) : Color.FromArgb(240, 120, 95, 20)),
+            BorderBrush = Brushes.White, BorderThickness = new Thickness(1), ToolTip = tip,
+            Child = new TextBlock { Text = text, Foreground = Brushes.White, FontWeight = FontWeights.Bold, FontSize = Math.Max(11, w * 0.13) },
+        };
+
+        /// <summary>A small tag on the picture (TOKEN, FACE DOWN, ATTACKING …).</summary>
+        private static Border PicTag(string text, Color back, double w) => new()
+        {
+            Margin = new Thickness(1), Padding = new Thickness(5, 0, 5, 1), CornerRadius = new CornerRadius(5),
+            Background = new SolidColorBrush(back), BorderBrush = new SolidColorBrush(Color.FromArgb(150, 255, 255, 255)), BorderThickness = new Thickness(1),
+            Child = new TextBlock { Text = text, Foreground = Brushes.White, FontSize = Math.Clamp(w * 0.075, 8, 13), FontWeight = FontWeights.Bold },
+        };
+
+        /// <summary>One kind of counter as a chip on the picture: its sign and how many (the kind in full on the tooltip).</summary>
+        private static Border CounterChip(string kind, int count, double w)
+        {
+            string k = kind.Trim();
+            var pt = System.Text.RegularExpressions.Regex.Match(k, @"^([+-])(\d+)/([+-])(\d+)$");
+            (string glyph, Color back) = pt.Success
+                ? (k.Replace("+0", "").Replace("/", "").Replace("-0", "") switch
+                    {
+                        "+1+1" => "▲", "-1-1" => "▼", _ => k,
+                    }, pt.Groups[1].Value == "-" || pt.Groups[3].Value == "-" ? Color.FromArgb(240, 170, 40, 40) : Color.FromArgb(240, 30, 120, 50))
+                : k.ToLowerInvariant() switch
+                {
+                    "loyalty" => ("◆", Color.FromArgb(240, 60, 60, 70)),
+                    "time" => ("⏳", Color.FromArgb(240, 40, 70, 130)),
+                    "depletion" => ("▽", Color.FromArgb(240, 40, 90, 120)),
+                    "charge" => ("⚡", Color.FromArgb(240, 120, 90, 20)),
+                    "shield" => ("⛨", Color.FromArgb(240, 70, 90, 110)),
+                    "stun" => ("✖", Color.FromArgb(240, 110, 60, 20)),
+                    "oil" => ("●", Color.FromArgb(240, 50, 50, 50)),
+                    "defense" => ("⛊", Color.FromArgb(240, 90, 60, 40)),
+                    _ => (k.Length <= 3 ? k : k[..2], Color.FromArgb(240, 70, 70, 80)),
+                };
+            return Chip(glyph, count.ToString(), back, w, $"{count} × {k} counter{(count == 1 ? "" : "s")}");
+        }
+
+        private static Border Chip(string glyph, string count, Color back, double w, string tip)
+        {
+            double size = Math.Clamp(w * 0.085, 9, 15);
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(new TextBlock { Text = glyph, Foreground = Brushes.White, FontSize = size, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 3, 0), VerticalAlignment = VerticalAlignment.Center });
+            row.Children.Add(new TextBlock { Text = count, Foreground = Brushes.White, FontSize = size, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
+            return new Border
+            {
+                Child = row, Background = new SolidColorBrush(back), CornerRadius = new CornerRadius(size), Padding = new Thickness(6, 1, 7, 2),
+                Margin = new Thickness(0, 0, 0, 3), HorizontalAlignment = HorizontalAlignment.Right,
+                BorderBrush = Brushes.White, BorderThickness = new Thickness(1), ToolTip = tip,
+            };
         }
 
         private static Border Badge(string text, double w, bool top) => new()
@@ -585,19 +632,123 @@ namespace BreakersOfE.Views.Playtest
                 CommandSlot.Children.Add(v);
             }
             if (Me.Command.Count == 0 && any) CommandSlot.Children.Add(EmptySlot(w, h));
-            // Emblems live in the command zone: one chip each, the text on it (and in full on hover).
-            foreach (var em in Me.Emblems)
-                CommandSlot.Children.Add(new Border
-                {
-                    Width = w, MinHeight = h * 0.5, Margin = new Thickness(2, 0, 2, 0), Padding = new Thickness(4), CornerRadius = new CornerRadius(6),
-                    Background = new SolidColorBrush(Color.FromArgb(235, 60, 45, 90)), BorderBrush = Brushes.Gold, BorderThickness = new Thickness(1),
-                    ToolTip = "Emblem: " + em, VerticalAlignment = VerticalAlignment.Center,
-                    Child = new TextBlock { Text = "★ EMBLEM\n" + em, Foreground = Brushes.White, FontSize = 9.5, TextWrapping = TextWrapping.Wrap },
-                });
+            // Emblems live in the command zone, as their emblem cards (grown on hover, zoomed on a double-click).
+            foreach (var ev in EmblemRow(Me, w, h)) CommandSlot.Children.Add(ev);
             var taxes = Me.Command.Concat(Me.Battlefield).Concat(Me.Graveyard).Concat(Me.Exile)
                           .Where(c => c.IsCommander && Me.CommanderTax(c) > 0).ToList();
             CommandText.Text = taxes.Count == 0 ? "COMMAND ZONE"
                 : "TAX " + string.Join(" · ", taxes.Select(c => $"+{Me.CommanderTax(c)}"));
+        }
+
+        /// <summary>
+        /// The trigger as an ability to do now, when it must happen and needs nothing from you: the table reads it all, it has
+        /// no "may", no "if", no target, player or choice, and it's yours. Null otherwise (it waits in the reminders).
+        /// </summary>
+        private Ability? MustDo(Reminder r)
+        {
+            if (S.UseAbilities != AbilityUse.Do || r.Card.Seat != Me.Index) return null;
+            if (System.Text.RegularExpressions.Regex.IsMatch(r.Text, @"\bmay\b|\bunless\b|\bif\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return null;
+            if (Reminders.Doable(r) is not { } a || !a.Understood) return null;
+            if (a.NeedsTarget || a.NeedsPlayer || a.NeedsTwoTargets || a.Choices.Count > 0) return null;
+            return a;
+        }
+
+        // ── Emblems as cards ─────────────────────────────────────────────
+        private readonly Dictionary<string, GameCard> _emblemCards = new();
+
+        /// <summary>
+        /// The emblem's card: the Token Pool's emblem whose text matches (one with a real picture first), else the one named
+        /// for its planeswalker ("Serra the Benevolent Emblem"), else a slip of its text. For showing only: the table reads
+        /// the emblem's text for what it does.
+        /// </summary>
+        private GameCard EmblemCard(Seat seat, int index)
+        {
+            string text = seat.Emblems[index];
+            string from = index < seat.EmblemFrom.Count ? seat.EmblemFrom[index] : "";
+            string key = seat.Index + "|" + index + "|" + text;
+            if (_emblemCards.TryGetValue(key, out var known)) return known;
+            static string Norm(string t) => System.Text.RegularExpressions.Regex.Replace((t ?? "").ToLowerInvariant().Replace("’", "'"), @"[^a-z0-9']+", " ").Trim();
+            var emblems = PlaytestDecks.AllTokens()
+                .Where(t => string.Equals(t.Layout, "emblem", StringComparison.OrdinalIgnoreCase) || (t.TypeLine ?? "").StartsWith("Emblem", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            string want = Norm(text);
+            var pick = emblems.Where(t => Norm(t.OracleText) == want)
+                              .Concat(from.Length > 0 ? emblems.Where(t => (t.Name ?? "").Equals(from + " Emblem", StringComparison.OrdinalIgnoreCase)) : Enumerable.Empty<TokenCard>())
+                              .OrderBy(t => PlaytestDecks.NoRealPicture(t.ScryfallId) ? 1 : 0)
+                              .FirstOrDefault();
+            DeckCard card = pick != null
+                ? DeckService.FromTokenCard(pick)
+                : new DeckCard
+                {
+                    Name = from.Length > 0 ? from + " Emblem" : "Emblem", TypeLine = "Emblem", OracleText = text, IsToken = true,
+                    ScryfallId = "emblem-" + (uint)text.GetHashCode(), Category = DeckCardCategory.Tokens,
+                };
+            var gc = new GameCard { Id = -100000 - _emblemCards.Count, Card = card, Seat = seat.Index, IsToken = true };
+            _emblemCards[key] = gc;
+            return gc;
+        }
+
+        /// <summary>A player's emblems for their row: the first three as cards, then a "+N more" card that opens all of them in a window.</summary>
+        private List<FrameworkElement> EmblemRow(Seat seat, double w, double h)
+        {
+            var row = new List<FrameworkElement>();
+            int shown = seat.Emblems.Count > 3 ? 3 : seat.Emblems.Count;
+            for (int i = 0; i < shown; i++) row.Add(EmblemVisual(seat, i, w, h));
+            if (seat.Emblems.Count > shown)
+            {
+                var more = new Border
+                {
+                    Width = w, Height = h, Margin = new Thickness(2, 0, 2, 0), CornerRadius = new CornerRadius(Math.Max(4, w * 0.06)), Cursor = Cursors.Hand,
+                    Background = new SolidColorBrush(Color.FromArgb(235, 60, 45, 90)), BorderBrush = Brushes.Gold, BorderThickness = new Thickness(1.5),
+                    ToolTip = $"All {seat.Emblems.Count} emblems",
+                    Child = new TextBlock
+                    {
+                        Text = $"+{seat.Emblems.Count - shown}\nmore", Foreground = Brushes.White, FontWeight = FontWeights.Bold, FontSize = Math.Max(10, w * 0.16),
+                        TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                    },
+                };
+                more.MouseLeftButtonUp += (_, e) => { e.Handled = true; ShowAllEmblems(seat); };
+                row.Add(more);
+            }
+            return row;
+        }
+
+        /// <summary>Every emblem of a player as cards, big enough to read, in a window.</summary>
+        private void ShowAllEmblems(Seat seat)
+        {
+            double bw = 220, bh = bw / CardAspect;
+            var wrap = new WrapPanel { Margin = new Thickness(12), MaxWidth = 4 * (bw + 12) };
+            for (int i = 0; i < seat.Emblems.Count; i++)
+            {
+                var gc = EmblemCard(seat, i);
+                var v = CardVisual(gc, bw, bh);
+                v.Margin = new Thickness(6);
+                v.ToolTip = "Emblem: " + seat.Emblems[i];
+                wrap.Children.Add(v);
+            }
+            var win = new Window
+            {
+                Owner = this, Title = $"{seat.Name}: emblems ({seat.Emblems.Count})", SizeToContent = SizeToContent.WidthAndHeight,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
+                MaxHeight = SystemParameters.WorkArea.Height * 0.9,
+                Content = new ScrollViewer { Content = wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+            };
+            win.SetResourceReference(BackgroundProperty, "ApplicationBackgroundBrush");
+            win.ShowDialog();
+        }
+
+        /// <summary>One emblem, small, as its card: hover grows it, a double-click zooms it, the text is on its tip.</summary>
+        private FrameworkElement EmblemVisual(Seat seat, int index, double w, double h)
+        {
+            var gc = EmblemCard(seat, index);
+            var v = CardVisual(gc, w, h);
+            v.Margin = new Thickness(2, 0, 2, 0);
+            v.ToolTip = "Emblem: " + seat.Emblems[index];
+            v.Cursor = Cursors.Hand;
+            v.MouseEnter += (_, _) => ShowGrown(gc, v);
+            v.MouseLeave += (_, _) => HoverLayer.Children.Clear();
+            v.MouseLeftButtonDown += (_, e) => { if (e.ClickCount == 2) { e.Handled = true; Zoom(gc); } };
+            return v;
         }
 
         /// <summary>A suspended card's time counters, big on the card: "⏳ 3".</summary>

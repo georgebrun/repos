@@ -178,7 +178,6 @@ namespace BreakersOfE.Views.Playtest
         {
             HoverLayer.Children.Clear();
             if (!S.ShowCardPanel || c == null || _drag?.Started == true || ZoomLayer.Visibility == Visibility.Visible) return;
-            if (_fan.Any(f => f.Card.Id == c.Id)) return;                       // the fan already shows it big enough
             var zone = Me.ZoneOf(c);
             if (zone == Zone.Hand) return;
             if (!_visuals.TryGetValue(c.Id, out var v)) return;

@@ -63,6 +63,8 @@ namespace BreakersOfE.Data
             // The mana a card makes (Scryfall produced_mana): for the playtest table.
             AddColumnIfMissing("PoolCards", "ProducedMana", "TEXT NOT NULL DEFAULT ''");
             AddColumnIfMissing("TokenCards", "ProducedMana", "TEXT NOT NULL DEFAULT ''");
+            // Whether Scryfall has a real picture of a token (Scryfall image_status): the playtest table's slips.
+            AddColumnIfMissing("TokenCards", "ImageStatus", "TEXT NOT NULL DEFAULT ''");
 
             // Etched finish (Scryfall "finishes"), on every pool table.
             foreach (var table in new[] { "PoolCards", "TokenCards", "PlanarCards", "SchemeCards",

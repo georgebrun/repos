@@ -91,15 +91,35 @@ namespace BreakersOfE.Playtest
         {
             var others = Others(seat).ToList();
             if (others.Count == 0) { Write($"{why}: no opponent at the table (theirs to count)."); return 0; }
-            foreach (var o in others) ChangeLife(o, -n);
-            return n * others.Count;
+            bool damage = why.Contains("damage", StringComparison.OrdinalIgnoreCase);
+            int lost = 0;
+            foreach (var o in others) { int before = o.Life; if (damage) DamagePlayer(o, n); else ChangeLife(o, -n); lost += before - o.Life; }
+            return damage ? lost : n * others.Count;
+        }
+
+        /// <summary>
+        /// Damage to a player: their life goes down by it, unless an emblem holds it at 1 ("If you control a creature, damage
+        /// that would reduce your life total to less than 1 reduces it to 1 instead", Serra the Benevolent) and they control a creature.
+        /// </summary>
+        private void DamagePlayer(Seat seat, int n)
+        {
+            if (n <= 0) return;
+            if (seat.Life - n < 1 && seat.Emblems.Any(CardRules.LifeFloor) &&
+                seat.Battlefield.Any(o => o.IsCreatureNow && o.MergedInto == 0))
+            {
+                int take = Math.Max(0, seat.Life - 1);
+                if (take > 0) ChangeLife(seat, -take);
+                Write($"{seat.Whose} emblem: the damage would bring {(seat.IsYou ? "you" : "them")} below 1, so life stays at {seat.Life}.");
+                return;
+            }
+            ChangeLife(seat, -n);
         }
 
         /// <summary>Damage to one target: a card id on the battlefield (anyone's), -1 = you, -2 = the other players.</summary>
         private void DamageTo(Seat seat, int target, int n, string source)
         {
             if (n <= 0) return;
-            if (target == -1) ChangeLife(seat, -n);
+            if (target == -1) DamagePlayer(seat, n);
             else if (target == -2) HurtOthers(seat, n, $"{source} deals {n} damage to an opponent");
             else if (FindAny(target) is { } o && Seats[o.Seat].ZoneOf(o) == Zone.Battlefield) MarkDamage(o, n);
         }
@@ -127,6 +147,22 @@ namespace BreakersOfE.Playtest
             _undo.Add(new Snapshot(what, Seats.Select(s => s.Clone()).ToList(), Turn, Log.Count, Phase, _stackCounter, ActiveSeat));
             if (_undo.Count > UndoDepth) _undo.RemoveAt(0);
         }
+
+        /// <summary>
+        /// The last two moves as one for Undo (paying for a spell, then casting it): Undo takes both back, so the lands
+        /// tapped to pay untap with the spell going back to the hand. <paramref name="mark"/> is the undo count before the first.
+        /// </summary>
+        public void JoinUndoSince(int mark)
+        {
+            if (mark < 0 || _undo.Count <= mark + 1) return;
+            var first = _undo[mark];
+            string what = _undo[^1].What;
+            _undo.RemoveRange(mark + 1, _undo.Count - mark - 1);
+            _undo[mark] = first with { What = what };
+        }
+
+        /// <summary>How many moves Undo has (to join the next ones with <see cref="JoinUndoSince"/>).</summary>
+        public int UndoMark => _undo.Count;
 
         /// <summary>Take back the last move. False when there's nothing to undo.</summary>
         public bool Undo()
@@ -168,6 +204,15 @@ namespace BreakersOfE.Playtest
             foreach (var s in Seats)
                 foreach (var c in s.Battlefield)
                 {
+                    // "Enchanted creature gets +1/+1" (a Monster Role), "Equipped creature gets +2/+0": from what's attached to it.
+                    int ap = 0, at = 0;
+                    foreach (var o in Seats.SelectMany(x => x.Battlefield).Where(o => o.AttachedTo == c.Id && !o.FaceDown))
+                        foreach (var line in CardRules.Lines(o))
+                        {
+                            var m = Regex.Match(line, @"^(?:Enchanted|Equipped) creature gets ([+-]\d+)/([+-]\d+)(?=\.|,| and |$)(?!.*\bfor each\b)", RegexOptions.IgnoreCase);
+                            if (m.Success) { ap += int.Parse(m.Groups[1].Value); at += int.Parse(m.Groups[2].Value); }
+                        }
+                    c.AttachedPower = ap; c.AttachedToughness = at;
                     if (!c.HasStar) { c.StarPower = c.StarToughness = null; continue; }
                     (c.StarPower, c.StarToughness) = Stars.Count(c, s, Seats);
                 }
@@ -432,6 +477,7 @@ namespace BreakersOfE.Playtest
                 if (from != Zone.Battlefield && !c.FaceDown && c.EntersWith is { } enters && !c.Counters.ContainsKey(enters.Kind))
                     c.Counters[enters.Kind] = enters.Count;
                 seat.Battlefield.Add(c);                                  // last added draws on top
+                if (from != Zone.Battlefield && !c.FaceDown) Enters(seat, c);
                 // "When ~ enters, …" (Minsc & Boo's Boo): a reminder, with Do it when the table can read it.
                 if (from != Zone.Battlefield && !c.FaceDown && Reminders.Enters(c, Phase) is { Count: > 0 } entered) Remind(entered);
                 // "Whenever a land you control enters, if you control seven or more lands, …" (Nissa, Vastwood Seer), landfall.
@@ -468,6 +514,57 @@ namespace BreakersOfE.Playtest
                   (to == Zone.Battlefield && from != Zone.Battlefield && c.Tapped ? " It entered tapped." :
                    to == Zone.Stack && c.PendingTapped ? " It enters tapped." : ""));
             Done();
+            if (to == Zone.Battlefield && from != Zone.Battlefield) Settle();     // a 0/0 with no counters, a creature entering under a -1/-1 effect
+        }
+
+        /// <summary>A copy of a deck line to change (a token copy "except it's a 4/4 black Zombie").</summary>
+        private static DeckCard CopyOf(DeckCard src) =>
+            System.Text.Json.JsonSerializer.Deserialize<DeckCard>(System.Text.Json.JsonSerializer.Serialize(src)) ?? src;
+
+        /// <summary>
+        /// A two-sided token card made for one of its sides ("Sorcerer // Monster" for a Monster Role): that side up.
+        /// </summary>
+        private static void FaceToward(GameCard tok, TokenSpec spec)
+        {
+            var names = BreakersOfE.Models.CardFaces.Sides(tok.Card.Name ?? "");
+            if (names.Length < 2 || !tok.HasBack) return;
+            string want = spec.Types.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+            if (want.Length > 0 && names[1].Trim().Equals(want, StringComparison.OrdinalIgnoreCase) && !names[0].Trim().Equals(want, StringComparison.OrdinalIgnoreCase))
+                tok.BackUp = true;
+        }
+
+        /// <summary>
+        /// What a permanent's own text does as it enters: "enters tapped", "enters with four +1/+0 counters on it" (X from what was
+        /// paid), and evolve on the other creatures of its controller ("a +1/+1 counter when a bigger creature enters").
+        /// </summary>
+        private void Enters(Seat seat, GameCard c)
+        {
+            if (CardRules.EntersTapped(c) && !c.Tapped) { c.Tapped = true; Write($"{c.ShownName} enters tapped."); }
+            bool was = _effectCounters;
+            _effectCounters = true;                                  // replacement effects (Benevolent Hydra) count these
+            try
+            {
+                foreach (var (kind, n) in CardRules.EntersCounters(c, c.ChosenX))
+                {
+                    int had = c.Counters.GetValueOrDefault(kind);
+                    int put = WithBonus(c, kind, n);
+                    if (CardRules.CounterCap(c, kind) is int cap) put = Math.Min(put, Math.Max(0, cap - had));
+                    if (put <= 0) continue;
+                    c.Counters[kind] = had + put;
+                    Write($"{c.ShownName} enters with {put} {kind} counter{(put == 1 ? "" : "s")}.");
+                }
+                // Evolve: each other creature of theirs with evolve gets a +1/+1 counter if this one is bigger in power or toughness.
+                if (c.IsCreatureNow && c.PowerNow is int p && c.ToughnessNow is int t)
+                    foreach (var o in seat.Battlefield.Where(o => o.Id != c.Id && o.MergedInto == 0 && !o.FaceDown && o.IsCreatureNow && CardRules.HasEvolve(o)).ToList())
+                        if (o.PowerNow is int op && o.ToughnessNow is int ot && (p > op || t > ot))
+                        {
+                            int put = WithBonus(o, "+1/+1", 1);
+                            o.Counters["+1/+1"] = o.Counters.GetValueOrDefault("+1/+1") + put;
+                            Write($"{o.ShownName} evolves: +1/+1 counter ({c.ShownName} is {p}/{t}, bigger than its {op}/{ot}).");
+                        }
+            }
+            finally { _effectCounters = was; }
+            c.ChosenX = 0;                                                       // used: not again if it comes back
         }
 
         private static string MoveWhat(GameCard c, Zone to) => to switch
@@ -561,8 +658,9 @@ namespace BreakersOfE.Playtest
         {
             if (!seat.Battlefield.Any(c => c.Tapped)) return;
             Remember("Untap all");
-            foreach (var c in seat.Battlefield) c.Tapped = false;
-            Write($"{seat.Name} untapped everything.");
+            var stays = seat.Battlefield.Where(c => c.Tapped && CardRules.DoesntUntap(c)).ToList();
+            foreach (var c in seat.Battlefield.Except(stays)) c.Tapped = false;
+            Write($"{seat.Name} untapped everything" + (stays.Count > 0 ? $" but {string.Join(", ", stays.Select(c => c.ShownName))} (doesn't untap)." : "."));
             Done();
         }
 
@@ -607,10 +705,34 @@ namespace BreakersOfE.Playtest
             if (c == null || n == 0 || string.IsNullOrWhiteSpace(kind)) return;
             kind = kind.Trim();
             int now = c.Counters.GetValueOrDefault(kind);
+            if (n > 0 && _effectCounters) n = WithBonus(c, kind, n);
+            // "This ability can't cause the total number of +1/+0 counters on ~ to be greater than four" (Clockwork Avian): that ability only.
+            if (n > 0 && _effectCounters && _abilityCap is { } ac && ac.Kind.Equals(kind, StringComparison.OrdinalIgnoreCase) && c.Id == _abilitySource && now + n > ac.Max)
+            {
+                int room = Math.Max(0, ac.Max - now);
+                Write($"The ability can't put {c.ShownName} over {ac.Max} {kind} counters: {room} of {n} put on.");
+                n = room;
+                if (n == 0) return;
+            }
+            // "~ can't have more than four … counters on it" (a card that says so of itself).
+            if (n > 0 && CardRules.CounterCap(c, kind) is int cap && now + n > cap)
+            {
+                int room = Math.Max(0, cap - now);
+                Write($"{c.ShownName} can't have more than {cap} {kind} counters: {room} of {n} put on.");
+                n = room;
+                if (n == 0) return;
+            }
             int next = Math.Max(0, now + n);
             if (next == now) return;
             Remember($"{kind} counter on {c.ShownName}");
             if (next == 0) c.Counters.Remove(kind); else c.Counters[kind] = next;
+            if (_effectCounters && next > now) _countersPut += next - now;
+            // The last time counter off a suspended card some other way (Greater Gargadon's sacrifices): it's cast, as in the upkeep.
+            if (next == 0 && now > 0 && kind.Equals("Time", StringComparison.OrdinalIgnoreCase) && Seats[c.Seat].ZoneOf(c) == Zone.Exile && !SuspendReady.Contains(c.Id))
+            {
+                SuspendReady.Add(c.Id);
+                Write($"Suspend: the last time counter came off {c.ShownName}: cast it without paying its mana cost.");
+            }
             Write($"{Seats[card.Seat].Name}: {c.ShownName} has {(next == 0 ? "no" : next.ToString())} {kind} counter{(next == 1 ? "" : "s")}.");
             Done();
             // A planeswalker with no loyalty left (or a battle with no defense) goes to the graveyard, whatever took the last one off.
@@ -622,6 +744,75 @@ namespace BreakersOfE.Playtest
                 Write(kind.Equals("Loyalty", StringComparison.OrdinalIgnoreCase) ? $"{c.ShownName} has no loyalty left: it goes to the graveyard." : $"{c.ShownName} has no defense left: it's defeated.");
                 Move(c, Zone.Graveyard);
             }
+            Settle();
+        }
+
+        /// <summary>Counters an ability or spell puts on (not ones set by hand): replacement effects apply to these.</summary>
+        private bool _effectCounters;
+
+        /// <summary>The ability being done's own limit on a kind of counter on its card (Clockwork Avian), and that card.</summary>
+        private (string Kind, int Max)? _abilityCap;
+        private int _abilitySource;
+
+        /// <summary>
+        /// "X can't be greater than …" counted now: "the greatest toughness (power) among creatures you control" (Soul Immolation),
+        /// or anything <see cref="Stars"/> can count. Null when it can't be counted (no limit then).
+        /// </summary>
+        public int? XCap(Seat seat, string phrase)
+        {
+            if (string.IsNullOrWhiteSpace(phrase)) return null;
+            var m = Regex.Match(phrase, @"^the greatest (toughness|power) among creatures you control$", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                var mine = seat.Battlefield.Where(o => o.IsCreatureNow && o.MergedInto == 0).ToList();
+                if (mine.Count == 0) return 0;
+                return Math.Max(0, mine.Max(o => (m.Groups[1].Value.Equals("power", StringComparison.OrdinalIgnoreCase) ? o.PowerNow : o.ToughnessNow) ?? 0));
+            }
+            return Stars.Phrase(phrase, seat, Seats);
+        }
+
+        /// <summary>How many counters the ability's cost took off its card ("It deals that much damage").</summary>
+        private int _removed;
+
+        /// <summary>The creature picked for "Target creature you control deals damage equal to its power to any target" (Blood).</summary>
+        private GameCard? _chosenCard;
+
+        /// <summary>The card's counters as the ability began, before its costs (Ratchet Bomb is sacrificed with them on).</summary>
+        private Dictionary<string, int> _countersAtStart = new();
+
+        /// <summary>The cards the last graveyard pick moved ("Create a token that's a copy of it", "that card's mana value").</summary>
+        private List<GameCard> _lastPicked = new();
+
+        /// <summary>The cards an edict just sacrificed ("You gain life equal to that creature's toughness").</summary>
+        private List<(int Power, int Toughness, int Mv)> _lastEdict = new();
+
+        /// <summary>How many counters the ability being done has put on so far ("If you put two or more … this way").</summary>
+        private int _countersPut;
+
+        /// <summary>
+        /// "That many plus one +1/+1 counters are put on it instead" (Benevolent Hydra, Hardened Scales): the number that's really put on.
+        /// </summary>
+        private int WithBonus(GameCard target, string kind, int n)
+        {
+            if (n <= 0 || kind != "+1/+1" || !target.IsCreatureNow) return n;
+            foreach (var src in Seats[target.Seat].Battlefield.Where(o => o.MergedInto == 0 && !o.FaceDown).ToList())
+                if (CardRules.CounterBonus(src) is { } bonus && (!bonus.OthersOnly || src.Id != target.Id))
+                {
+                    Write($"{src.ShownName}: {n} + {bonus.More} = {n + bonus.More} +1/+1 counters on {target.ShownName}.");
+                    n += bonus.More;
+                }
+            return n;
+        }
+
+        /// <summary>Take summoning sickness off a creature by hand (an effect the table can't read): it can attack and tap this turn.</summary>
+        public void RemoveSickness(GameCard card)
+        {
+            var c = Seats[card.Seat].Find(card.Id);
+            if (c == null || c.NoSickness) return;
+            Remember($"No summoning sickness on {c.ShownName}");
+            c.NoSickness = true;
+            Write($"{c.ShownName}: summoning sickness removed (it can attack and use {{T}} this turn).");
+            Done();
         }
 
         public void ClearCounters(GameCard card)
@@ -654,6 +845,7 @@ namespace BreakersOfE.Playtest
                 };
                 if (gc.EntersWith is { } enters) gc.Counters[enters.Kind] = enters.Count;     // a token copy of a planeswalker
                 seat.Battlefield.Add(gc);
+                Enters(seat, gc);
                 first ??= gc;
             }
             Write(count == 1 ? $"{seat.Name} created a {name} token." : $"{seat.Name} created {count} {name} tokens.");
@@ -730,7 +922,11 @@ namespace BreakersOfE.Playtest
                 Turn++;
                 if (Seats.Count > 1) ActiveSeat = (ActiveSeat + 1) % Seats.Count;      // the turn passes round the table
                 seat = Active;
-                foreach (var c in seat.Battlefield) c.Tapped = false;
+                foreach (var c in seat.Battlefield)
+                {
+                    if (c.Tapped && CardRules.DoesntUntap(c)) { Write($"{c.ShownName} doesn't untap during the untap step."); continue; }
+                    c.Tapped = false;
+                }
                 Phase = Phase.Upkeep;
                 Write(Seats.Count > 1 ? $"── Turn {Turn}: {seat.Whose} turn ──" : $"── Turn {Turn} ──");
                 Write($"{seat.Name} untapped.");
@@ -864,6 +1060,14 @@ namespace BreakersOfE.Playtest
                 var because = new List<string>();
                 foreach (var c in live)
                 {
+                    // A counter as part of the cost (Saprazzan Skerry): none left, nothing made.
+                    if (option.Counter.Length > 0)
+                    {
+                        int have = c.Counters.GetValueOrDefault(option.Counter);
+                        if (have <= 0) { Write($"{c.ShownName} has no {option.Counter.ToLowerInvariant()} counters to remove: no mana."); continue; }
+                        if (have == 1) c.Counters.Remove(option.Counter); else c.Counters[option.Counter] = have - 1;
+                        Write($"A {option.Counter.ToLowerInvariant()} counter comes off {c.ShownName} ({have - 1} left).");
+                    }
                     var extra = ManaSources.ExtraFor(c, seat, Seats);
                     foreach (var b in extra.Because) if (!because.Contains(b)) because.Add(b);
                     c.Tapped = true;
@@ -885,6 +1089,7 @@ namespace BreakersOfE.Playtest
                 }
                 if (option.Sacrifice)
                     foreach (var c in live) Move(c, Zone.Graveyard);
+                CheckDeaths();                                                   // the Skerry's last depletion counter: sacrificed
             }
             finally
             {
@@ -1035,7 +1240,11 @@ namespace BreakersOfE.Playtest
             _selfPower = c.PowerNow ?? 0;
             _sacPower = _sacToughness = 0;
             _sacCard = null;
-            Remember(spell ? $"Resolve {name}" : $"{name}: {ability.Label}");
+            _chosenCard = null;
+            _lastEdict = new();
+            _countersAtStart = new Dictionary<string, int>(c.Counters, StringComparer.OrdinalIgnoreCase);
+            // A mode of a "choose two" spell is its own Undo step, named for the mode (Undo says which one it took back).
+            Remember(spell ? (ability.ChooseCount > 1 ? $"{name}, mode: {ability.Label.Replace("~", name)}" : $"Resolve {name}") : $"{name}: {ability.Label}");
             _batch++;
             try
             {
@@ -1093,11 +1302,20 @@ namespace BreakersOfE.Playtest
                     if (now + change < 0) Write($"{name} has only {now} loyalty: it can't pay {change}.");
                     AddCounters(c, "Loyalty", change);
                 }
-                if (ability.RemoveCount > 0)
+                _removed = 0;
+                if (ability.RemoveCount != 0)
                 {
-                    // "Remove a counter from ~": whichever kind it has the most of; "Remove all … counters": every one.
+                    // "Remove a counter from ~": whichever kind it has the most of; "Remove all … counters": every one;
+                    // "Remove one or more +1/+1 counters": X of them. How many came off is "that much" (Relic Amulet, Arcee).
                     string kind = ability.RemoveKind == "*" ? c.Counters.OrderByDescending(kv => kv.Value).Select(kv => kv.Key).FirstOrDefault() ?? "" : ability.RemoveKind;
-                    if (kind.Length > 0) AddCounters(c, kind, -Math.Min(ability.RemoveCount, Math.Max(1, c.Counters.GetValueOrDefault(kind))));
+                    int want = ability.RemoveCount < 0 ? Math.Max(1, x) : ability.RemoveCount;
+                    if (kind.Length > 0)
+                    {
+                        int have = c.Counters.FirstOrDefault(kv => kv.Key.Equals(kind, StringComparison.OrdinalIgnoreCase)).Value;
+                        string key = c.Counters.Keys.FirstOrDefault(k => k.Equals(kind, StringComparison.OrdinalIgnoreCase)) ?? kind;
+                        _removed = Math.Min(want, have);
+                        AddCounters(c, key, -Math.Min(want, Math.Max(1, have)));
+                    }
                     else Write($"{name} has no counters to remove.");
                 }
                 if (ability.Energy > 0)
@@ -1137,6 +1355,7 @@ namespace BreakersOfE.Playtest
                                 Move(p, Zone.Graveyard);
                                 break;
                             case ChoiceKind.Tap: p.Tapped = true; Write($"Tapped {p.ShownName}."); break;
+                            case ChoiceKind.Choose: _chosenCard = p; Write($"Chosen: {p.ShownName}."); break;
                             case ChoiceKind.ExileFromGraveyard: Move(p, Zone.Exile); break;
                             case ChoiceKind.Discard: Move(p, Zone.Graveyard); break;
                             case ChoiceKind.ReturnToHand: Move(p, Zone.Hand); break;
@@ -1148,7 +1367,7 @@ namespace BreakersOfE.Playtest
                                 if (kind.Length > 0) AddCounters(p, kind, -1);
                                 break;
                             }
-                            case ChoiceKind.PutCounter: AddCounters(p, choice.Counter, Math.Max(1, choice.Amount)); break;
+                            case ChoiceKind.PutCounter: AddCounters(p, choice.Counter, choice.Amount < 0 ? x : Math.Max(1, choice.Amount)); break;   // blight X
                         }
                 }
                 foreach (var other in ability.OtherCosts) Write($"Cost for you to pay: {other.Replace("~", name)}.");
@@ -1156,11 +1375,20 @@ namespace BreakersOfE.Playtest
                 if (ability.ExileSelf) Move(c, Zone.Exile);
                 if (ability.ReturnSelfToHand) Move(c, Zone.Hand);
                 if (ability.SacrificeSelf) Move(c, Zone.Graveyard);
-                if (spell && seat.ZoneOf(c) == Zone.Stack) Move(c, Zone.Graveyard);       // a resolved instant or sorcery
+                // A resolved instant or sorcery goes to the graveyard, unless it says where it goes itself
+                // ("Shuffle ~ into its owner's library", Black Sun's Zenith): then straight there from the stack.
+                bool goesElsewhere = ability.Effects.Any(e => e.On == EffectOn.Self && (e.Kind == EffectKind.ShuffleIn || e.Kind == EffectKind.ToLibraryTop && e.What == "beneath"));
+                if (spell && seat.ZoneOf(c) == Zone.Stack && !goesElsewhere) Move(c, Zone.Graveyard);
 
                 _shownFromLibrary = new List<int>();
-                DoEffects(seat, c, name, ability, target, x, tokenFor, spotFor, left, spread, target2);
+                _effectCounters = true;
+                _countersPut = 0;
+                _abilityCap = CardRules.AbilityCounterCap(ability.Text);
+                _abilitySource = c.Id;
+                try { DoEffects(seat, c, name, ability, target, x, tokenFor, spotFor, left, spread, target2); }
+                finally { _effectCounters = false; _abilityCap = null; }
                 ShowFromLibrary(left);
+                CheckDeaths();                                                    // lethal damage, toughness 0, no loyalty
             }
             finally
             {
@@ -1206,6 +1434,15 @@ namespace BreakersOfE.Playtest
                     if (!seat.Battlefield.Any(o => o.MergedInto == 0 && Abilities.Fits(o, kind)))
                     {
                         Write($"{seat.Name} controls no {kind}: {e.Text.Replace("~", name)} doesn't happen.");
+                        continue;
+                    }
+                }
+                else if (e.Cond.StartsWith("countersput:"))
+                {
+                    int need = int.Parse(e.Cond[12..]);
+                    if (_countersPut < need)
+                    {
+                        Write($"{_countersPut} counter{(_countersPut == 1 ? "" : "s")} put on this way (needs {need}): {e.Text.Replace("~", name)} doesn't happen.");
                         continue;
                     }
                 }
@@ -1390,6 +1627,31 @@ namespace BreakersOfE.Playtest
                             ChangeLife(seat, lifeFrom);
                         else Write($"For you to do: {e.Text.Replace("~", name)}.");
                         break;
+                    case EffectKind.GainLife when e.What.StartsWith("that:"):
+                    case EffectKind.LoseLife when e.What.StartsWith("that:"):
+                    {
+                        // From what was just sacrificed by an edict, picked from a graveyard, or targeted.
+                        string stat = e.What[5..];
+                        int? Of(GameCard g) => stat switch { "power" => g.PowerNow, "toughness" => g.ToughnessNow, _ => (int)g.Card.ManaValue };
+                        int? amount = _lastEdict.Count > 0 ? _lastEdict.Sum(t => stat == "power" ? t.Power : stat == "toughness" ? t.Toughness : t.Mv)
+                                    : _lastPicked.Count > 0 ? _lastPicked.Sum(g => Of(g) ?? 0)
+                                    : on != null ? Of(on) : null;
+                        int pendingEdict = left.Count(f => f.Kind == EffectKind.OpponentSacrifices);
+                        if (amount == null || amount == 0 && pendingEdict > 0)
+                        {
+                            if (pendingEdict > 0)
+                            {
+                                // The player picks what to sacrifice: the life comes with their pick.
+                                for (int li = 0; li < left.Count; li++)
+                                    if (left[li].Kind == EffectKind.OpponentSacrifices) left[li] = left[li] with { What = (e.Kind == EffectKind.GainLife ? "gain:" : "lose:") + stat };
+                                break;
+                            }
+                            Write($"{e.Text.Replace("~", name)}: yours to count.");
+                            break;
+                        }
+                        ChangeLife(seat, e.Kind == EffectKind.GainLife ? amount.Value : -amount.Value);
+                        break;
+                    }
                     case EffectKind.GainLife: ChangeLife(seat, n); break;
                     case EffectKind.LoseLife when e.What.StartsWith("target:"):
                         // "Destroy target nonblack creature. You lose life equal to that creature's toughness" (Vendetta).
@@ -1476,6 +1738,17 @@ namespace BreakersOfE.Playtest
                         if ((e.On == EffectOn.Target ? on : seat.Find(c.Id)) is { } rc && rc.Counters.GetValueOrDefault(e.What[..^7]) > 0) AddCounters(rc, e.What[..^7], -Math.Min(n, rc.Counters[e.What[..^7]]));
                         else Write($"{name} has no {e.What[..^7]} counter to remove.");
                         break;
+                    case EffectKind.Counters when e.What == "double" || e.What.StartsWith("double:"):
+                        // "Double the number of each kind of counter on target creature" (Ferrafor): as many again of each kind;
+                        // "Double the number of +1/+1 counters on each creature you control" (Bristly Bill): that kind only.
+                        foreach (var o in each)
+                            foreach (var kv in o.Counters.ToList())
+                                if (e.What == "double" || kv.Key.Equals(e.What[7..], StringComparison.OrdinalIgnoreCase)) AddCounters(o, kv.Key, kv.Value);
+                        break;
+                    case EffectKind.Counters when e.What.StartsWith("multi:"):
+                        // "Support 2": a counter on each one picked.
+                        foreach (var o in each) AddCounters(o, e.What.Split('|').ElementAtOrDefault(1) ?? "+1/+1", Math.Max(1, n));
+                        break;
                     case EffectKind.Counters: foreach (var o in each) AddCounters(o, e.What, n); break;
                     case EffectKind.Pump when e.What == "|player":
                     {
@@ -1534,6 +1807,20 @@ namespace BreakersOfE.Playtest
                         if (picked != null && tokenFor?.Invoke(e.Token!) is { } ct) CreateToken(Seats[picked.Seat], ct.Card, ct.X, ct.Y, ct.Layout, Math.Max(1, n));
                         else left.Add(new AbilityFollowUp(EffectKind.Token, Math.Max(1, n), e.Text, e.Token));
                         break;
+                    case EffectKind.Token when e.What == "attach":
+                    {
+                        // A Role (an Aura token) made already attached: to the card itself, or to the target.
+                        var host = e.On == EffectOn.Target ? on : seat.Find(c.Id);
+                        if (host == null || Seats[host.Seat].ZoneOf(host) != Zone.Battlefield) { Write($"{e.Text.Replace("~", name)}: nothing to attach it to."); break; }
+                        if (tokenFor?.Invoke(e.Token!) is { } rt)
+                        {
+                            var roleTok = CreateToken(Seats[host.Seat], rt.Card, host.X, host.Y, rt.Layout);
+                            FaceToward(roleTok, e.Token!);
+                            Attach(roleTok, host);
+                        }
+                        else left.Add(new AbilityFollowUp(EffectKind.Token, 1, e.Text, e.Token));
+                        break;
+                    }
                     case EffectKind.Token:
                         if (tokenFor?.Invoke(e.Token!) is { } t)
                         {
@@ -1548,7 +1835,7 @@ namespace BreakersOfE.Playtest
                             left.Add(new AbilityFollowUp(EffectKind.Token, Math.Max(1, n), e.Text, e.Token));
                         }
                         break;
-                    case EffectKind.Damage when e.On == EffectOn.EachCreature:
+                    case EffectKind.Damage when e.On == EffectOn.EachCreature && e.What != "own power":
                         foreach (var s in Seats)
                             foreach (var o in s.Battlefield.Where(o => o.MergedInto == 0 && (o.IsCreatureNow ||
                                          e.What.Contains("+walkers") && o.FaceType(o.BackUp ? 1 : 0).Contains("Planeswalker", StringComparison.OrdinalIgnoreCase))).ToList())
@@ -1563,7 +1850,7 @@ namespace BreakersOfE.Playtest
                             }
                         if (e.What.EndsWith("+players"))
                         {
-                            ChangeLife(seat, -n);
+                            DamagePlayer(seat, n);
                             HurtOthers(seat, n, $"Each other player takes {n} damage");
                         }
                         break;
@@ -1575,11 +1862,71 @@ namespace BreakersOfE.Playtest
                         foreach (var o in each.ToList())
                         {
                             bool wasCreature = o.IsCreatureNow;
-                            o.Animated = anim;
+                            // "with power and toughness each equal to its mana value" (Karn's Touch).
+                            o.Animated = ap.ElementAtOrDefault(1) == "mv/mv" ? anim.Replace("mv/mv", $"{(int)o.Card.ManaValue}/{(int)o.Card.ManaValue}") : anim;
                             if (!wasCreature && spotFor?.Invoke(o) is { } at) { o.X = at.X; o.Y = at.Y; }
                             Write($"{o.ShownName} is now a {ap.ElementAtOrDefault(1)} {ap.ElementAtOrDefault(2)} creature (still a {o.FaceType(o.BackUp ? 1 : 0)})" +
                                   (ap.ElementAtOrDefault(3) == "eot" ? " until end of turn." : "."));
                         }
+                        break;
+                    }
+                    case EffectKind.DestroyByCounters:
+                    {
+                        // "Destroy each nonland permanent with mana value equal to the number of charge counters on ~" (Ratchet Bomb):
+                        // counted as it was activated (it's sacrificed as part of the cost).
+                        var dp = e.What.Split('|');
+                        int count = _countersAtStart.FirstOrDefault(kv => kv.Key.Equals(dp.ElementAtOrDefault(1) ?? "", StringComparison.OrdinalIgnoreCase)).Value;
+                        var gone = Seats.SelectMany(s2 => s2.Battlefield.Where(o => o.MergedInto == 0 && Abilities.Fits(o, dp[0]) && (int)o.Card.ManaValue == count)).ToList();
+                        foreach (var o in gone) if (Seats[o.Seat].Find(o.Id) is { } live && Seats[o.Seat].ZoneOf(live) == Zone.Battlefield) Move(live, Zone.Graveyard);
+                        Write($"{name} had {count} {dp.ElementAtOrDefault(1)} counter{(count == 1 ? "" : "s")}: {gone.Count} permanent{(gone.Count == 1 ? "" : "s")} with mana value {count} destroyed.");
+                        break;
+                    }
+                    case EffectKind.RevealLands:
+                    {
+                        // "Reveal cards … until you reveal X land cards. Put those land cards onto the battlefield tapped and the rest on the bottom
+                        // in a random order" (Open the Way): shown to the table like any reveal.
+                        int need = Math.Max(0, n), found = 0;
+                        var passed = new List<GameCard>();
+                        while (found < need && seat.Library.Count > 0)
+                        {
+                            var nextUp = seat.Library[0];
+                            _shownFromLibrary?.Add(nextUp.Id);
+                            if (nextUp.FaceType(0).Contains("Land", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var at = spotFor?.Invoke(nextUp) ?? (0.3, 0.6);
+                                Move(nextUp, Zone.Battlefield, Place.Top, at.X, at.Y, tapped: e.What == "tapped");
+                                found++;
+                            }
+                            else { seat.Library.RemoveAt(0); passed.Add(nextUp); }
+                        }
+                        foreach (var r in passed.OrderBy(_ => RandomNumberGenerator.GetInt32(int.MaxValue))) seat.Library.Add(r);
+                        Write($"{name}: {found} land{(found == 1 ? "" : "s")} onto the battlefield{(e.What == "tapped" ? " tapped" : "")}, {passed.Count} card{(passed.Count == 1 ? "" : "s")} to the bottom in a random order.");
+                        break;
+                    }
+                    case EffectKind.ToHand when e.What == "and self":
+                    {
+                        // "Return ~ and another target creature to their owners' hands" (Coastal Wizard).
+                        if (on != null && on.Id != c.Id && Seats[on.Seat].ZoneOf(on) == Zone.Battlefield) Move(on, Zone.Hand);
+                        if (seat.Find(c.Id) is { } selfBack && seat.ZoneOf(selfBack) == Zone.Battlefield) Move(selfBack, Zone.Hand);
+                        break;
+                    }
+                    case EffectKind.CopyToken when e.What.StartsWith("picked"):
+                    {
+                        // "Create a token that's a copy of it, except it's a 4/4 black Zombie" (The Scarab God): the card just picked or exiled.
+                        var src = _lastPicked.LastOrDefault();
+                        if (src == null) { Write($"{e.Text.Replace("~", name)}: no card to copy."); break; }
+                        var cp = e.What.Split('|');
+                        var card = src.Card;
+                        if (cp.Length >= 3)
+                        {
+                            var pt = cp[1].Split('/');
+                            card = CopyOf(src.Card);
+                            card.Power = pt[0]; card.Toughness = pt[1];
+                            card.TypeLine = Regex.Replace(card.TypeLine ?? "", @"—.*$", "— " + cp[2].Split(' ').Last()).Trim();
+                        }
+                        var spot = spotFor?.Invoke(src) ?? (0.4, 0.3);
+                        CreateToken(seat, card, spot.X, spot.Y, src.Layout, 1, src.Loyalty);
+                        if (cp.Length >= 3) Write($"The copy of {src.ShownName} is a {cp[1]} {cp[2]}.");
                         break;
                     }
                     case EffectKind.CastFromAmong:
@@ -1591,6 +1938,8 @@ namespace BreakersOfE.Playtest
                     }
                     case EffectKind.Emblem:
                         seat.Emblems.Add(e.What);
+                        while (seat.EmblemFrom.Count < seat.Emblems.Count - 1) seat.EmblemFrom.Add("");
+                        seat.EmblemFrom.Add(name);
                         Write($"{seat.Name} {(seat.IsYou ? "get" : "gets")} an emblem: \"{e.What}\"");
                         break;
                     case EffectKind.ExchangeHandLibrary:
@@ -1622,11 +1971,11 @@ namespace BreakersOfE.Playtest
                     }
                     case EffectKind.Damage when e.What == "revealed":
                         // "~ deals damage to you equal to the number of cards revealed this way" (Madcap Experiment).
-                        if (_lastRevealed > 0) ChangeLife(seat, -_lastRevealed);
+                        if (_lastRevealed > 0) DamagePlayer(seat, _lastRevealed);
                         break;
                     case EffectKind.Damage when e.What == "controller":
                         // "Destroy target land. ~ deals 2 damage to that land's controller" (Melt Terrain).
-                        if (picked != null) { ChangeLife(Seats[picked.Seat], -n); Write($"{name} deals {n} damage to {Seats[picked.Seat].Name}."); }
+                        if (picked != null) { DamagePlayer(Seats[picked.Seat], n); Write($"{name} deals {n} damage to {Seats[picked.Seat].Name}."); }
                         else Write($"For you to do: {e.Text.Replace("~", name)}.");
                         break;
                     case EffectKind.Damage when e.What == "opponents:creatures+walkers":
@@ -1645,7 +1994,7 @@ namespace BreakersOfE.Playtest
                             foreach (var o in os.Battlefield.Where(o => o.IsCreatureNow && o.MergedInto == 0).ToList()) MarkDamage(o, n);
                         break;
                     case EffectKind.Damage when e.What == "each player":
-                        ChangeLife(seat, -n);
+                        DamagePlayer(seat, n);
                         HurtOthers(seat, n, $"{name} deals {n} damage to each other player");
                         break;
                     case EffectKind.Damage when e.What == "opponents+creatures":
@@ -1657,18 +2006,25 @@ namespace BreakersOfE.Playtest
                     case EffectKind.Damage when e.On == EffectOn.Everything:
                         foreach (var s in Seats)
                             foreach (var o in s.Battlefield.Where(o => o.IsCreatureNow && o.MergedInto == 0).ToList()) MarkDamage(o, n);
-                        ChangeLife(seat, -n);
+                        DamagePlayer(seat, n);
                         HurtOthers(seat, n, $"Each other player takes {n} damage");
                         break;
                     case EffectKind.Damage when e.What.StartsWith("divided:") || e.What.StartsWith("each:"):
                         if (spread == null || spread.Count == 0) { Write($"For you to do: {e.Text.Replace("~", name)}."); break; }
                         foreach (var (dt, da) in spread) DamageTo(seat, dt, e.What.StartsWith("each:") ? n : da, name);
                         break;
-                    case EffectKind.Damage when e.What is "power" or "sacrificed":
+                    case EffectKind.Damage when e.What is "power" or "sacrificed" or "removed" or "chosen power":
                     {
-                        int dmg = e.What == "power" ? _selfPower : _sacPower;
+                        // Its own power, the sacrificed creature's, the counters its cost removed ("that much"), the chosen creature's (Blood).
+                        int dmg = e.What switch
+                        {
+                            "power" => _selfPower, "removed" => _removed,
+                            "chosen power" => _chosenCard is { } ch && FindAny(ch.Id) is { } chLive ? chLive.PowerNow ?? 0 : 0,
+                            _ => _sacPower,
+                        };
+                        string by = e.What == "chosen power" && _chosenCard != null ? _chosenCard.ShownName : name;
                         int whom = e.On == EffectOn.You ? -1 : e.On == EffectOn.Opponents ? -2 : target;
-                        if (whom == 0) Write($"{name} deals {dmg} damage: yours to mark."); else DamageTo(seat, whom, dmg, name);
+                        if (whom == 0) Write($"{by} deals {dmg} damage: yours to mark."); else DamageTo(seat, whom, dmg, by);
                         break;
                     }
                     case EffectKind.Damage when e.What == "own":
@@ -1758,7 +2114,8 @@ namespace BreakersOfE.Playtest
                             }
                             int sacNeed = Math.Max(1, n);
                             if (sacCan.Count == 0) Write($"{sacSeat.Name} {sacSeat.Has} no {sacFilter} to sacrifice.");
-                            else if (sacCan.Count <= sacNeed && (sacUnknown.Count == 0 || !sacGreatest)) foreach (var o in sacCan) Move(o, Zone.Graveyard);
+                            else if (sacCan.Count <= sacNeed && (sacUnknown.Count == 0 || !sacGreatest))
+                                foreach (var o in sacCan) { _lastEdict.Add((o.PowerNow ?? 0, o.ToughnessNow ?? 0, (int)o.Card.ManaValue)); Move(o, Zone.Graveyard); }
                             else left.Add(new AbilityFollowUp(EffectKind.OpponentSacrifices, sacNeed, e.Text.Replace("~", name), Seat: sacSeat.Index, Choices: sacCan.Select(o => o.Id).ToList()));
                         }
                         break;
@@ -1777,7 +2134,7 @@ namespace BreakersOfE.Playtest
                         break;
                     case EffectKind.Damage:
                         lastDealt = n;
-                        if (target == -1 || e.On == EffectOn.You) ChangeLife(seat, -n);
+                        if (target == -1 || e.On == EffectOn.You) DamagePlayer(seat, n);
                         else if (on != null && Seats[on.Seat].ZoneOf(on) == Zone.Battlefield) MarkDamage(on, n);
                         else if (target == -2 || e.On == EffectOn.Opponents) HurtOthers(seat, n, $"{name} deals {n} damage to an opponent");
                         else Write($"{name} deals {n} damage to the target: yours to mark.");
@@ -2143,12 +2500,24 @@ namespace BreakersOfE.Playtest
                         left.Add(new AbilityFollowUp(e.Kind, n, e.Text, Seat: lookSeat.Index));
                         break;
                     }
+                    case EffectKind.Mana:
+                    {
+                        // "Add {U}{U}": straight into the pool (shown by your life); anything else is yours to add.
+                        var fixedMana = Regex.Match(e.Text, @"^Add ((?:\{[WUBRGC]\})+)\.?$", RegexOptions.IgnoreCase);
+                        if (!fixedMana.Success) { left.Add(new AbilityFollowUp(e.Kind, n, e.Text)); break; }
+                        foreach (Match sym in Regex.Matches(fixedMana.Groups[1].Value, @"\{([WUBRGC])\}", RegexOptions.IgnoreCase))
+                        {
+                            string one = sym.Groups[1].Value.ToUpperInvariant();
+                            seat.Mana[one] = seat.Mana.GetValueOrDefault(one) + 1;
+                        }
+                        Write($"{name}: {fixedMana.Groups[1].Value} added. Pool: {seat.ManaText}.");
+                        break;
+                    }
                     case EffectKind.Scry:
                     case EffectKind.Surveil:
                     case EffectKind.LookTop:
                     case EffectKind.Search:
                     case EffectKind.Discard:
-                    case EffectKind.Mana:
                         left.Add(new AbilityFollowUp(e.Kind, n, e.Text));
                         break;
                     default:
@@ -2292,6 +2661,7 @@ namespace BreakersOfE.Playtest
             _pickRest.Remove(key, out var rest);
             string source = rest.Name ?? "";
             var cards = picked.Select(FindAny).Where(o => o != null).Select(o => o!).ToList();
+            _lastPicked = cards.ToList();
             if (cards.Count == 0 && f.Choices is { Count: > 0 }) Write($"{source}: no card picked.");
             // On top: the first one picked ends up on top.
             var order = dest == "top" ? Enumerable.Reverse(cards).ToList() : cards;
@@ -2486,6 +2856,8 @@ namespace BreakersOfE.Playtest
             string timing = ability.Timing ?? "";
             if (timing.Length == 0) return null;
             var why = new List<string>();
+            // "Activate only during your upkeep" (Clockwork Avian).
+            if (CardRules.UpkeepOnly(timing) && (ActiveSeat != seat.Index || Phase != Phase.Upkeep)) why.Add("during your upkeep");
             foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(timing,
                          @"\bonly (if [^.]+?|as a sorcery)(?= and only|\.|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
             {
@@ -2501,6 +2873,13 @@ namespace BreakersOfE.Playtest
             return why.Count == 0 ? null : "Activate only " + string.Join("; ", why) + ".";
         }
 
+        /// <summary>
+        /// A suspended card's abilities that work from exile ("Sacrifice an artifact, creature, or land: Remove a time counter from ~.
+        /// Activate only if ~ is suspended", Greater Gargadon).
+        /// </summary>
+        public static List<Ability> ExileAbilities(GameCard c) =>
+            IsSuspended(c) ? Abilities.Read(c.ShownText ?? "", c.ShownName).Where(a => CardRules.WhileSuspended(a.Timing + " " + a.Text)).ToList() : new();
+
         /// <summary>One "if …" condition: null when it holds (or can't be told), else why not.</summary>
         private string? CheckIf(Seat seat, GameCard card, string cond)
         {
@@ -2509,6 +2888,8 @@ namespace BreakersOfE.Playtest
             string self = card.ShownName;
             string c = System.Text.RegularExpressions.Regex.Replace(cond, @"\b" + System.Text.RegularExpressions.Regex.Escape(self) + @"\b", "~", I);
             int? N(string w) => Abilities.Number(w);
+            if (System.Text.RegularExpressions.Regex.IsMatch(c, @"^~ is suspended$", I))
+                return Seats[card.Seat].Find(card.Id) is { } sus && Seats[card.Seat].ZoneOf(sus) == Zone.Exile && IsSuspended(sus) ? null : "while it's suspended (in exile with time counters)";
             string Singular(string w) => System.Text.RegularExpressions.Regex.Replace(w.Trim(), @"(?<=[a-z])s\b", "", I)
                                              .Replace("everie", "every");
             int Count(Seat s, string what) => s.Battlefield.Count(o => o.MergedInto == 0 && Abilities.Fits(o, Singular(what)));
@@ -2639,7 +3020,7 @@ namespace BreakersOfE.Playtest
                 if (!vigilance) c.Tapped = true;
                 string whom = target > 0 && FindAny(target) is { } walker ? walker.ShownName : defender?.Name ?? "the defending player";
                 Write($"{c.ShownName} attacks {whom}" + (vigilance ? " (vigilance: it stays untapped)." : "."));
-                if (c.EnteredTurn == Turn && !HasKeyword(c, "Haste"))
+                if (c.EnteredTurn == Turn && !c.NoSickness && !HasKeyword(c, "Haste"))
                     Write($"Note: {c.ShownName} came in this turn (summoning sick): it can't attack unless something gives it haste.");
                 if (HasKeyword(c, "Defender")) Write($"Note: {c.ShownName} has defender: it can't attack.");
             }
@@ -2750,7 +3131,7 @@ namespace BreakersOfE.Playtest
                     else if (DefenderOf(Seats[a.Seat]) is { } defender)
                     {
                         if (HasKeyword(a, "Infect")) ChangePlayerCounter(defender, "Poison", amount);
-                        else ChangeLife(defender, -amount);
+                        else DamagePlayer(defender, amount);
                         Write($"{a.ShownName} deals {amount} combat damage to {defender.Name}.");
                         // "Whenever a creature deals combat damage to one of your opponents, …" (Gix): reminders, with Do it.
                         if (Reminders.CombatHit(Seats[a.Seat], a, Phase) is { Count: > 0 } hit) Remind(hit);
@@ -2800,22 +3181,7 @@ namespace BreakersOfE.Playtest
                         foreach (var b in blockers.Where(Strikes)) Hit(b, a, Math.Max(0, b.PowerNow ?? 0));
                     }
                     // Lethal damage: to the graveyard (between first strike and the rest, too).
-                    foreach (var s in Seats)
-                        foreach (var c in s.Battlefield.Where(c => c.MergedInto == 0 && c.IsCreatureNow).ToList())
-                        {
-                            bool lethal = c.ToughnessNow is int t && c.Damage >= t || deathtouched.Contains(c.Id) && c.Damage > 0;
-                            if (!lethal) continue;
-                            if (HasKeyword(c, "Indestructible")) { Write($"{c.ShownName} has lethal damage but is indestructible."); continue; }
-                            if (c.TempKeywords.Remove("Regenerate"))
-                            {
-                                c.Tapped = true; c.Damage = 0; c.Attacking = false; c.Blocking = 0;
-                                Write($"{c.ShownName} regenerates: tapped, its damage cleared, out of combat.");
-                                continue;
-                            }
-                            Write($"{c.ShownName} dies.");
-                            died.Add(c);
-                            Move(c, Zone.Graveyard);
-                        }
+                    CheckDeaths(deathtouched, died);
                     foreach (var s in Seats)
                         foreach (var w in s.Battlefield.Where(w => hitWalkers.Contains(w.Id)).ToList())
                         {
@@ -2843,6 +3209,15 @@ namespace BreakersOfE.Playtest
         /// <summary>The end of combat: nothing is attacking or blocking any more.</summary>
         private void EndCombatCore()
         {
+            // "At end of combat, if ~ attacked or blocked this combat, remove a +1/+0 counter from it" (Clockwork Avian).
+            foreach (var s in Seats)
+                foreach (var c in s.Battlefield.Where(c => (c.Attacking || c.Blocking != 0) && c.MergedInto == 0))
+                    if (CardRules.EndOfCombatRemove(c) is { Length: > 0 } kind && c.Counters.GetValueOrDefault(kind) > 0)
+                    {
+                        int left = c.Counters[kind] - 1;
+                        if (left <= 0) c.Counters.Remove(kind); else c.Counters[kind] = left;
+                        Write($"End of combat: a {kind} counter comes off {c.ShownName} ({left} left).");
+                    }
             foreach (var s in Seats)
                 foreach (var c in s.Battlefield)
                 {
@@ -2870,6 +3245,7 @@ namespace BreakersOfE.Playtest
             Write($"{c.ShownName} gets {what} until end of turn" +
                   (c.PowerNow is int p && c.ToughnessNow is int t ? $" ({p}/{t})." : "."));
             Done();
+            Settle();
         }
 
         /// <summary>Take off every until-end-of-turn change on a creature.</summary>
@@ -2917,6 +3293,80 @@ namespace BreakersOfE.Playtest
                             : $"{c.ShownName} has {next} damage marked" +
                               (c.ToughnessNow is int t && next >= t ? $" (its toughness is {t}: that's lethal)." : "."));
             Done();
+            Settle();
+        }
+
+        /// <summary>Creatures and planeswalkers that were "indestructible with lethal damage" already logged (id, damage), so it's said once.</summary>
+        private readonly HashSet<(int, int)> _toldIndestructible = new();
+
+        /// <summary>
+        /// The rules' own checks, done by the table after anything that can kill: a creature with toughness 0 or less goes to the
+        /// graveyard (indestructible or not); one with lethal damage (or any damage from deathtouch) is destroyed unless it's
+        /// indestructible or regenerates; a planeswalker with no loyalty goes too. "Exile it instead" (Lava Coil) is kept by Move.
+        /// </summary>
+        private void CheckDeaths(HashSet<int>? deathtouched = null, List<GameCard>? died = null)
+        {
+            var dead = died ?? new List<GameCard>();
+            int from = dead.Count;
+            RefreshStars();                                                      // */* and what Auras give, as they are now
+            for (int round = 0; round < 10; round++)
+            {
+                bool any = false;
+                foreach (var s in Seats)
+                    foreach (var c in s.Battlefield.Where(c => c.MergedInto == 0).ToList())
+                    {
+                        if (s.Find(c.Id) is not { } live || s.ZoneOf(live) != Zone.Battlefield) continue;
+                        if (c.IsCreatureNow && c.ToughnessNow is int t)
+                        {
+                            if (t <= 0)
+                            {
+                                Write($"{c.ShownName} has toughness {t}: it goes to the graveyard.");
+                                dead.Add(c); Move(c, Zone.Graveyard); any = true; continue;
+                            }
+                            bool lethal = c.Damage >= t && c.Damage > 0 || deathtouched != null && deathtouched.Contains(c.Id) && c.Damage > 0;
+                            if (lethal)
+                            {
+                                if (HasKeyword(c, "Indestructible"))
+                                {
+                                    if (_toldIndestructible.Add((c.Id, c.Damage))) Write($"{c.ShownName} has lethal damage but is indestructible.");
+                                    continue;
+                                }
+                                if (c.TempKeywords.Remove("Regenerate"))
+                                {
+                                    c.Tapped = true; c.Damage = 0; c.Attacking = false; c.Blocking = 0;
+                                    Write($"{c.ShownName} regenerates: tapped, its damage cleared, out of combat.");
+                                    continue;
+                                }
+                                Write($"{c.ShownName} has lethal damage ({c.Damage}, toughness {t}): it dies.");
+                                dead.Add(c); Move(c, Zone.Graveyard); any = true; continue;
+                            }
+                        }
+                        if (!c.IsCreatureNow && c.TypeNow.Contains("Planeswalker", StringComparison.OrdinalIgnoreCase) &&
+                            c.Counters.GetValueOrDefault("Loyalty") <= 0 && !c.FaceDown && c.EntersWith != null)   // its printed loyalty known
+                        {
+                            Write($"{c.ShownName} has no loyalty left: it goes to the graveyard.");
+                            dead.Add(c); Move(c, Zone.Graveyard); any = true; continue;
+                        }
+                        // "When there are no depletion counters on ~, sacrifice it" (Saprazzan Skerry).
+                        if (CardRules.SacrificeWhenNo(c) is { Length: > 0 } none && c.Counters.GetValueOrDefault(none) <= 0)
+                        {
+                            Write($"{c.ShownName} has no {none.ToLowerInvariant()} counters left: it's sacrificed.");
+                            Move(c, Zone.Graveyard); any = true; continue;
+                        }
+                    }
+                if (!any) break;
+            }
+            if (died == null && dead.Count > from) Remind(Reminders.Deaths(Seats, dead));
+        }
+
+        /// <summary>The checks as their own step, after a move made outside an ability (damage marked by hand, counters, -X/-X).</summary>
+        private void Settle()
+        {
+            if (_batch > 0) return;
+            _batch++;
+            try { CheckDeaths(); }
+            finally { _batch--; }
+            Done();
         }
 
         /// <summary>Poison, Energy or Experience on a player.</summary>
@@ -2934,6 +3384,29 @@ namespace BreakersOfE.Playtest
             }
             Write($"{seat.Name} {seat.Has} {next} {kind.ToLowerInvariant()}" +
                   (kind == "Poison" && next >= 10 ? " counters: ten or more loses the game." : kind == "Poison" ? $" counter{(next == 1 ? "" : "s")}." : "."));
+            Done();
+        }
+
+        /// <summary>
+        /// Scry or surveil: the top cards looked at go back as chosen, <paramref name="top"/> on top in that order (the first
+        /// ends up on top), the rest on the bottom (scry, in that order) or into the graveyard (surveil). One move; the log
+        /// says only how many went where (a scry is a look, not a reveal; surveiled cards are seen in the graveyard).
+        /// </summary>
+        public void ArrangeTop(Seat seat, IReadOnlyList<int> top, IReadOnlyList<int> rest, bool surveil)
+        {
+            var cards = top.Concat(rest).Select(id => seat.Library.FirstOrDefault(o => o.Id == id)).ToList();
+            if (cards.Any(o => o == null) || cards.Count == 0) return;
+            Remember(surveil ? $"Surveil {cards.Count}" : $"Scry {cards.Count}");
+            foreach (var o in cards) seat.Library.Remove(o!);
+            seat.Library.InsertRange(0, top.Select(id => cards.First(o => o!.Id == id)!));
+            foreach (var id in rest)
+            {
+                var o = cards.First(o => o!.Id == id)!;
+                if (surveil) seat.Graveyard.Insert(0, o); else seat.Library.Add(o);
+            }
+            Write(surveil ? $"{seat.Name} surveiled {cards.Count}: {top.Count} on top, {rest.Count} into the graveyard" +
+                            (rest.Count > 0 ? $" ({string.Join(", ", rest.Select(id => cards.First(o => o!.Id == id)!.ShownName))})." : ".")
+                          : $"{seat.Name} scried {cards.Count}: {top.Count} on top, {rest.Count} on the bottom.");
             Done();
         }
 

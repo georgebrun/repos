@@ -58,6 +58,30 @@ namespace BreakersOfE.Views.Playtest
             };
         }
 
+        /// <summary>The menu a click opens, held back a moment so a double-click can zoom instead.</summary>
+        private System.Windows.Threading.DispatcherTimer? _clickMenu;
+
+        private void QueueClickMenu(int id, Zone zone, FrameworkElement at)
+        {
+            _clickMenu?.Stop();
+            _clickMenu = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(Math.Min(400, Math.Max(150, NativeDoubleClickTime()))) };
+            _clickMenu.Tick += (_, _) =>
+            {
+                _clickMenu?.Stop();
+                if (_selectedId == id && _drag == null && Find(id) != null) ShowCardMenu(id, zone, at.IsVisible ? at : Root);
+            };
+            _clickMenu.Start();
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern uint GetDoubleClickTime();
+
+        private static int NativeDoubleClickTime()
+        {
+            try { return (int)GetDoubleClickTime(); }
+            catch { return 300; }
+        }
+
         private void CardDown(int id, Zone zone, FrameworkElement v, MouseButtonEventArgs e)
         {
             e.Handled = true;
@@ -70,6 +94,7 @@ namespace BreakersOfE.Views.Playtest
             }
             if (e.ClickCount == 2)
             {
+                _clickMenu?.Stop();                              // the second click of a double-click: no menu, just the zoom
                 _drag = null;
                 Zoom(Find(id));                                  // a double-click only ever shows the card
                 return;
@@ -129,6 +154,8 @@ namespace BreakersOfE.Views.Playtest
             if (!d.Started)
             {
                 Select(d.Id);                                        // a click selects (a pile's own click still opens it)
+                // ...and opens its actions as a menu at the card (a double-click zooms instead).
+                if (d.From is Zone.Hand or Zone.Battlefield or Zone.Stack or Zone.Command or Zone.Library) QueueClickMenu(d.Id, d.From, d.Source);
                 return;
             }
             e.Handled = true;                                        // a drop isn't a click on what's under it
@@ -206,6 +233,7 @@ namespace BreakersOfE.Views.Playtest
             }
             // Cast from the hand or the command zone: what to tap for it (⚙ Table → Assists).
             var castFrom = Me.ZoneOf(c);
+            int undoMark = _game.UndoMark;                                       // paying and casting: one Undo (the lands untap too)
             // Suspend N—{cost}: cast it, or suspend it (pay the suspend cost, exile it with N time counters; that isn't casting it).
             if (!faceDown && castFrom == Zone.Hand &&
                 System.Text.RegularExpressions.Regex.Match(c.ShownText ?? "", @"(?m)^Suspend (\d+)—((?:\{[^}]+\})+)") is { Success: true } sus)
@@ -236,6 +264,7 @@ namespace BreakersOfE.Views.Playtest
                         _game.AddCounters(toExile, "time", counters);
                         _game.Note($"{toExile.ShownName} is suspended with {counters} time counters.");
                     }
+                    _game.JoinUndoSince(undoMark);
                     Render();
                     return;
                 }
@@ -252,7 +281,11 @@ namespace BreakersOfE.Views.Playtest
                 // Cards on the table that make it cost more or less (The Earth Crystal, Thalia …).
                 var (change, why) = ManaPayment.CostChanges(c, back, Me, _game.Seats);
                 if (why.Count > 0) _game.Note($"{c.FaceName(back ? 1 : 0)} costs: " + string.Join(", ", why) + ".");
-                var dlg = new ManaPayDialog(this, c, back, (castFrom == Zone.Command ? Me.CommanderTax(c) : 0) + change, new Dictionary<string, int>(Me.Mana), sources);
+                // "X can't be greater than the greatest toughness among creatures you control" (Soul Immolation): the most X can be.
+                string capPhrase = c.IsInstantOrSorceryNow ? Abilities.ReadSpell(c.ShownText, c.ShownName).FirstOrDefault()?.XMax ?? "" : "";
+                int? xMax = capPhrase.Length > 0 ? _game.XCap(Me, capPhrase) : null;
+                var dlg = new ManaPayDialog(this, c, back, (castFrom == Zone.Command ? Me.CommanderTax(c) : 0) + change, new Dictionary<string, int>(Me.Mana), sources,
+                                            xMax: xMax, xNote: xMax is int xm ? $"X can't be greater than {capPhrase} ({xm})." : "");
                 dlg.ShowDialog();
                 if (dlg.Result == ManaPayDialog.Outcome.Cancel) return;
                 if (dlg.Result == ManaPayDialog.Outcome.Pay) _game.PayForSpell(Me, c, dlg.Cost, dlg.Taps);
@@ -286,6 +319,7 @@ namespace BreakersOfE.Views.Playtest
             if (!isLand && !faceDown && S.StackFirst) _game.Move(c, Zone.Stack, backUp: back, tapped: tapped && !instant);
             else if (instant && !faceDown) _game.Move(c, Zone.Graveyard);
             else _game.Move(c, Zone.Battlefield, Place.Top, x.Value, y.Value, backUp: back, faceDown: faceDown, tapped: tapped);
+            _game.JoinUndoSince(undoMark);
             _lastPlayedId = c.Id;
         }
 

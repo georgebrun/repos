@@ -6,12 +6,13 @@ using System.Text.RegularExpressions;
 namespace BreakersOfE.Playtest
 {
     /// <summary>One way to tap a card for mana: "G", "CC", "WB"; what it costs besides tapping; and what else happens.</summary>
-    public sealed record ManaOption(string Mana, string Cost = "", bool Sacrifice = false, int Damage = 0)
+    public sealed record ManaOption(string Mana, string Cost = "", bool Sacrifice = false, int Damage = 0, string Counter = "")
     {
-        /// <summary>"Add {U}{B} · pay {1} · 1 damage · sacrifice".</summary>
+        /// <summary>"Add {U}{B} · pay {1} · 1 damage · sacrifice" (· remove a depletion counter).</summary>
         public string Label =>
             "Add " + ManaSources.Symbols(Mana) +
             (Cost.Length > 0 ? " · pay " + Cost : "") +
+            (Counter.Length > 0 ? $" · remove a {Counter.ToLowerInvariant()} counter" : "") +
             (Damage > 0 ? $" · {Damage} damage" : "") +
             (Sacrifice ? " · sacrifice" : "");
     }
@@ -210,6 +211,9 @@ namespace BreakersOfE.Playtest
             if (add < 0) return;
             string manaCost = string.Concat(CostSym.Matches(cost).Select(m => m.Value));
             bool sacrifice = cost.Contains("Sacrifice", StringComparison.OrdinalIgnoreCase);
+            // "{T}, Remove a depletion counter from ~: Add {U}{U}" (Saprazzan Skerry): the counter comes off as it's tapped.
+            var counter = Regex.Match(cost, @"Remove (?:a|an|one) (\w+) counter", RegexOptions.IgnoreCase);
+            string counterKind = counter.Success ? CardRules.Kind(counter.Groups[1].Value) : "";
             int damage = 0;
             var life = Regex.Match(cost, @"Pay (\d+) life", RegexOptions.IgnoreCase);
             if (life.Success) damage += int.Parse(life.Groups[1].Value);
@@ -225,11 +229,11 @@ namespace BreakersOfE.Playtest
                 int n = Math.Max(1, Array.IndexOf(Numbers, any.Groups[1].Value.ToLowerInvariant()));
                 string colors = what.Contains("commander", StringComparison.OrdinalIgnoreCase) && identity.Length > 0 ? identity : "WUBRG";
                 foreach (char ch in colors)
-                    Add(result, new ManaOption(new string(ch, n), manaCost, sacrifice, damage));
+                    Add(result, new ManaOption(new string(ch, n), manaCost, sacrifice, damage, counterKind));
                 return;
             }
             foreach (var piece in Pieces.Split(what))
-                Add(result, new ManaOption(string.Concat(Sym.Matches(piece).Select(x => x.Groups[1].Value)), manaCost, sacrifice, damage));
+                Add(result, new ManaOption(string.Concat(Sym.Matches(piece).Select(x => x.Groups[1].Value)), manaCost, sacrifice, damage, counterKind));
         }
 
         /// <summary>What comes on top of tapping this card for mana, from the battlefield and its Auras.</summary>

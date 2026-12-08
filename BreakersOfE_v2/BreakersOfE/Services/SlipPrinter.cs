@@ -228,6 +228,36 @@ namespace BreakersOfE.Services
             return doc;
         }
 
+        /// <summary>
+        /// A token's slip as a picture (the playtest table, for a token Scryfall has no real picture of): the same layout as
+        /// the printed slip, on white with rounded corners. <paramref name="side"/> 1 = the back of a two-sided token.
+        /// </summary>
+        public static ImageSource? Picture(object card, int side = 0)
+        {
+            try
+            {
+                var slips = Slip.WithOtherSides(card);
+                if (slips.Count == 0) return null;
+                var face = BuildSlip(slips[Math.Clamp(side, 0, slips.Count - 1)]);
+                var holder = new Border
+                {
+                    Width = SlipW, Height = SlipH, Background = Brushes.White, CornerRadius = new CornerRadius(10), ClipToBounds = true,
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(0x20, 0x20, 0x20)), BorderThickness = new Thickness(3), Child = face,
+                };
+                holder.Measure(new Size(SlipW, SlipH));
+                holder.Arrange(new Rect(0, 0, SlipW, SlipH));
+                holder.UpdateLayout();
+                var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Round(SlipW * 2), (int)Math.Round(SlipH * 2), 192, 192, PixelFormats.Pbgra32);
+                bmp.Render(holder);
+                bmp.Freeze();
+                return bmp;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         // ── One slip ─────────────────────────────────────────────────────────
 
         private static readonly Brush Ink = Brushes.Black;

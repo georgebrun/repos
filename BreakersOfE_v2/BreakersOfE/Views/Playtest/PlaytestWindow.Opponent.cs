@@ -156,6 +156,9 @@ namespace BreakersOfE.Views.Playtest
         }
 
         /// <summary>Their badge: their picture (⚙ Table → Player), name and deck, life, and the gold edge on their turn.</summary>
+        /// <summary>The other player's emblems, under their name and life (made the first time it's needed).</summary>
+        private WrapPanel? _oppEmblems;
+
         private void RenderOppBadge(Seat opp)
         {
             string path = BadgePathOf(opp);                                  // their own picture, whichever side they're on
@@ -190,6 +193,18 @@ namespace BreakersOfE.Views.Playtest
             foreach (var (cmdrId, taken) in opp.CommanderDamage.Where(kv => kv.Value > 0))
                 extra.Add($"{(_game.FindAny(cmdrId)?.ShownName ?? "COMMANDER").ToUpperInvariant()} · {taken}/21");
             OppInfo.Text = string.Join("\n", extra);
+            // Their emblems (Serra's, Mordenkainen's), as their cards under their name and life: hover grows one.
+            if (_oppEmblems == null && OppInfo.Parent is Panel holder)
+            {
+                _oppEmblems = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 0) };
+                holder.Children.Insert(holder.Children.IndexOf(OppInfo) + 1, _oppEmblems);
+            }
+            if (_oppEmblems != null)
+            {
+                _oppEmblems.Children.Clear();
+                double ew = 44, eh = ew / CardAspect;
+                foreach (var ev in EmblemRow(opp, ew, eh)) _oppEmblems.Children.Add(ev);
+            }
             bool theirTurn = _game.ActiveSeat == opp.Index;
             OppPortraitBox.BorderBrush = theirTurn ? Brushes.Gold : new SolidColorBrush(Color.FromArgb(0x70, 255, 255, 255));
             OppMatBox.BorderBrush = theirTurn ? Brushes.Gold : new SolidColorBrush(Color.FromArgb(0x50, 0, 0, 0));

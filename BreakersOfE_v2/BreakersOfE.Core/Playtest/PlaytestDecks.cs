@@ -108,6 +108,23 @@ namespace BreakersOfE.Playtest
             return _tokens;
         }
 
+        /// <summary>
+        /// Scryfall has no real picture of this token printing (image_status "placeholder" or "missing"): the table draws it as a
+        /// slip instead. Known after a Full Database Update fills the column; until then, false.
+        /// </summary>
+        public static bool NoRealPicture(string? scryfallId)
+        {
+            if (string.IsNullOrEmpty(scryfallId)) return false;
+            if (_noPicture == null)
+            {
+                var all = AllTokens();
+                if (all.Count == 0) return false;
+                _noPicture = new HashSet<string>(all.Where(t => t.ImageStatus is "placeholder" or "missing").Select(t => t.ScryfallId), StringComparer.OrdinalIgnoreCase);
+            }
+            return _noPicture.Contains(scryfallId);
+        }
+        private static HashSet<string>? _noPicture;
+
         /// <summary>Life to start with: 40 in Commander-style decks (Brawl 25, Oathbreaker 20, Pauper Commander 30), else 20.</summary>
         public static int DefaultLife(Deck deck) => deck.DeckType switch
         {

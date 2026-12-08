@@ -30,6 +30,11 @@ namespace BreakersOfE.Models
         public string ImageSmallUrl { get; set; } = string.Empty;
         public string ImageNormalUrl { get; set; } = string.Empty;
         public string Layout { get; set; } = string.Empty;
+        /// <summary>
+        /// Scryfall's "image_status": "highres_scan", "lowres", "placeholder" or "missing". The last two mean Scryfall has no real
+        /// picture of this printing yet (its "failed to upload" stand-in): the playtest table draws such a token as a slip.
+        /// </summary>
+        public string ImageStatus { get; set; } = string.Empty;
         /// <summary>The mana it can make (Scryfall "produced_mana"): "WUBRG" for a Treasure.</summary>
         public string ProducedMana { get; set; } = string.Empty;
         public bool IsFoil { get; set; }

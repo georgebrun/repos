@@ -65,6 +65,9 @@ namespace BreakersOfE.Playtest
         /// <summary>The turn it came onto the battlefield (summoning sickness: a creature can't attack or tap until your next turn). 0 = not known.</summary>
         public int EnteredTurn { get; set; }
 
+        /// <summary>Summoning sickness taken off by hand ("Remove Summoning Sickness"): it can attack and tap this turn. Gone when it leaves.</summary>
+        public bool NoSickness { get; set; }
+
         /// <summary>Keywords gained until end of turn ("gains flying until end of turn"): gone at the cleanup, or when it leaves.</summary>
         public List<string> TempKeywords { get; set; } = new();
 
@@ -199,6 +202,7 @@ namespace BreakersOfE.Playtest
             ExileIfDies = false;
             DealtCombat = false;
             Animated = "";
+            NoSickness = false;
             Counters.Clear();
         }
 
@@ -261,10 +265,14 @@ namespace BreakersOfE.Playtest
             Animated.Length > 0 && Animated.Split('|')[0].Split('/') is { Length: 2 } pt && int.TryParse(pt[i], out int v) ? v : null;
 
         /// <summary>Toughness now, with +1/+1 and -1/-1 counters and until-end-of-turn changes (a printed * as the table counted it; null when it couldn't).</summary>
-        public int? ToughnessNow => (AnimatedPart(1) ?? Printed(Card.Toughness) ?? WithStar(Card.Toughness, StarToughness)) is int n ? n + CounterBoost + ToughnessMod : null;
+        public int? ToughnessNow => (AnimatedPart(1) ?? Printed(Card.Toughness) ?? WithStar(Card.Toughness, StarToughness)) is int n ? n + CounterBoost(1) + ToughnessMod + AttachedToughness : null;
 
         /// <summary>Power now, the same way.</summary>
-        public int? PowerNow => (AnimatedPart(0) ?? Printed(Card.Power) ?? WithStar(Card.Power, StarPower)) is int n ? n + CounterBoost + PowerMod : null;
+        public int? PowerNow => (AnimatedPart(0) ?? Printed(Card.Power) ?? WithStar(Card.Power, StarPower)) is int n ? n + CounterBoost(0) + PowerMod + AttachedPower : null;
+
+        /// <summary>What its Auras and Equipment give it ("Enchanted creature gets +1/+1", a Monster Role), counted by the table.</summary>
+        public int AttachedPower { get; set; }
+        public int AttachedToughness { get; set; }
 
         /// <summary>A printed * (Tarmogoyf's "*/1+*", a Lhurgoyf's "*/*") as the table counted it from its rules text (<see cref="Stars"/>): null when it couldn't.</summary>
         public int? StarPower { get; set; }
@@ -298,10 +306,20 @@ namespace BreakersOfE.Playtest
             return int.TryParse(v, out int n) ? n : null;
         }
 
-        private int CounterBoost => Counters.GetValueOrDefault("+1/+1") - Counters.GetValueOrDefault("-1/-1");
+        /// <summary>What its P/T counters add to power (0) or toughness (1): +1/+1, -1/-1, +1/+0 (Clockwork Avian), +0/+1, +2/+2 …</summary>
+        private int CounterBoost(int part)
+        {
+            int sum = 0;
+            foreach (var kv in Counters)
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(kv.Key.Trim(), @"^([+-]\d+)/([+-]\d+)$");
+                if (m.Success) sum += int.Parse(m.Groups[part + 1].Value) * kv.Value;
+            }
+            return sum;
+        }
 
         /// <summary>Power and toughness differ from what's printed (counters or until-end-of-turn changes).</summary>
-        public bool PowerToughnessChanged => IsCreatureNow && (CounterBoost != 0 || PowerMod != 0 || ToughnessMod != 0);
+        public bool PowerToughnessChanged => IsCreatureNow && (CounterBoost(0) != 0 || CounterBoost(1) != 0 || AttachedPower != 0 || AttachedToughness != 0 || PowerMod != 0 || ToughnessMod != 0);
 
         /// <summary>
         /// The counters it enters the battlefield with, from the face that's up:
@@ -332,7 +350,7 @@ namespace BreakersOfE.Playtest
             StarPower = StarPower, StarToughness = StarToughness,
             Attacking = Attacking, AttackTarget = AttackTarget, Blocking = Blocking, BlockOrder = BlockOrder, ExileIfDies = ExileIfDies, DealtCombat = DealtCombat,
             Tapped = Tapped, BackUp = BackUp, FaceDown = FaceDown, Flipped = Flipped, Damage = Damage, StackOrder = StackOrder,
-            AttachedTo = AttachedTo, MergedInto = MergedInto, PendingTarget = PendingTarget, PendingMutate = PendingMutate, PendingOnTop = PendingOnTop, PendingTapped = PendingTapped, ChosenX = ChosenX, Animated = Animated, OwnerSeat = OwnerSeat,
+            AttachedTo = AttachedTo, MergedInto = MergedInto, PendingTarget = PendingTarget, PendingMutate = PendingMutate, PendingOnTop = PendingOnTop, PendingTapped = PendingTapped, ChosenX = ChosenX, Animated = Animated, OwnerSeat = OwnerSeat, NoSickness = NoSickness, AttachedPower = AttachedPower, AttachedToughness = AttachedToughness,
             Counters = new Dictionary<string, int>(Counters, StringComparer.OrdinalIgnoreCase),
             X = X, Y = Y,
         };

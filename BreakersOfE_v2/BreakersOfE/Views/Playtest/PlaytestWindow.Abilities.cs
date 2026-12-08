@@ -51,6 +51,20 @@ namespace BreakersOfE.Views.Playtest
         }
 
         /// <summary>The ability buttons for the action bar: up to three, then "Abilities ▾" with the rest.</summary>
+        /// <summary>
+        /// Why an ability can't be used right now, or null: {T} in its cost while the card is tapped; its own counter limit
+        /// reached ("can't cause the total number of +1/+0 counters on ~ to be greater than four", Clockwork Avian at 4).
+        /// Greyed out in the menu, with this as its tip.
+        /// </summary>
+        private string? CantUseNow(GameCard c, Ability a)
+        {
+            if (Me.ZoneOf(c) != Zone.Battlefield) return null;
+            if (a.Tap && c.Tapped) return "It's tapped.";
+            if (CardRules.AbilityCounterCap(a.Text) is { } cap && c.Counters.GetValueOrDefault(cap.Kind) >= cap.Max)
+                return $"No more {cap.Kind} counters can be put on {c.ShownName} with this ability: it has {c.Counters.GetValueOrDefault(cap.Kind)} of {cap.Max}.";
+            return null;
+        }
+
         private void AddAbilityButtons(StackPanel row, GameCard c)
         {
             var list = AbilitiesHere(c);
@@ -59,7 +73,9 @@ namespace BreakersOfE.Views.Playtest
             foreach (var a in list.Take(shown))
             {
                 var ab = a;
-                row.Children.Add(BarButton(ab.Label, () => UseAbility(c, ab), AbilityTip(c, ab)));
+                var b = BarButton(ab.Label, () => UseAbility(c, ab), CantUseNow(c, ab) ?? AbilityTip(c, ab));
+                b.IsEnabled = CantUseNow(c, ab) == null;
+                row.Children.Add(b);
             }
             if (list.Count > shown)
             {
@@ -70,12 +86,12 @@ namespace BreakersOfE.Views.Playtest
                     foreach (var a in list.Skip(shown))
                     {
                         var ab = a;
-                        var it = new MenuItem { Header = ab.Label, ToolTip = AbilityTip(c, ab) };
+                        var it = new MenuItem { Header = ab.Label, ToolTip = CantUseNow(c, ab) ?? AbilityTip(c, ab), IsEnabled = CantUseNow(c, ab) == null };
                         it.Click += (_, _) => UseAbility(c, ab);
                         m.Items.Add(it);
                     }
-                    m.PlacementTarget = more;
-                    m.Placement = PlacementMode.Bottom;
+                    m.PlacementTarget = more!.IsVisible ? more : null;
+                    m.Placement = more.IsVisible ? PlacementMode.Bottom : PlacementMode.MousePoint;
                     m.IsOpen = true;
                 }, "More of its abilities");
                 row.Children.Add(more);
@@ -91,7 +107,8 @@ namespace BreakersOfE.Views.Playtest
             foreach (var a in list)
             {
                 var ab = a;
-                var it = new MenuItem { Header = ab.Label, ToolTip = AbilityTip(c, ab) };
+                var it = new MenuItem { Header = ab.Label, ToolTip = CantUseNow(c, ab) ?? AbilityTip(c, ab), IsEnabled = CantUseNow(c, ab) == null };
+                ToolTipService.SetShowOnDisabled(it, true);
                 it.Click += (_, _) => UseAbility(c, ab);
                 mi.Items.Add(it);
             }
@@ -168,7 +185,39 @@ namespace BreakersOfE.Views.Playtest
                 return;
             // Kicker: "If ~ was kicked, …" reads differently when it was, so ask (paying the kicker cost is yours).
             _game.Kicked = false;
-            if (a.AsksKicked)
+            // An optional blight ("you may blight 1": paid means "If ~'s additional cost was paid"), or "Blight 2 or pay {1}".
+            bool blightAsked = false;
+            if (a.OptionalBlight > 0)
+            {
+                blightAsked = true;
+                bool either = a.BlightOrPay.Length > 0;
+                var r = System.Windows.MessageBox.Show(this,
+                    either ? $"{c.ShownName}: as an additional cost, blight {a.OptionalBlight} or pay {a.BlightOrPay}.\n\nYes: blight {a.OptionalBlight} (pick the creature next).\nNo: pay {a.BlightOrPay}."
+                           : $"{c.ShownName}: pay the additional cost, blight {a.OptionalBlight}?\n\nYes: blight (pick the creature next).\nNo: don't.",
+                    "Additional cost", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+                if (r == MessageBoxResult.Cancel) return;
+                var copy = CopyOf(a, true);
+                if (r == MessageBoxResult.Yes)
+                {
+                    if (!Me.Battlefield.Any(o => o.IsCreatureNow && o.MergedInto == 0))
+                    {
+                        System.Windows.MessageBox.Show(this, $"{c.ShownName}: blight needs a creature of yours, and you have none.", "Blight", MessageBoxButton.OK, MessageBoxImage.Information);
+                        if (!either) { _game.Kicked = false; } else return;
+                    }
+                    else
+                    {
+                        copy.Choices.Add(new CostChoice(ChoiceKind.PutCounter, 1, "creature", Text: $"Blight {a.OptionalBlight}", Counter: "-1/-1", Amount: a.OptionalBlight));
+                        _game.Kicked = !either;
+                    }
+                }
+                else if (either) copy.ManaCost += a.BlightOrPay;
+                a = copy;
+            }
+            if (a.AsksKicked && blightAsked)
+            {
+                // Answered by the blight question.
+            }
+            else if (a.AsksKicked)
             {
                 var kickCost = System.Text.RegularExpressions.Regex.Match(c.Card.OracleText ?? "", @"\bKicker(?:—| )([^\n(]+)");
                 var r = System.Windows.MessageBox.Show(this,
@@ -184,16 +233,61 @@ namespace BreakersOfE.Views.Playtest
                 }
             }
             int x = 0;
+            // The most X can be: "X can't be greater than …" (Soul Immolation), or an ability's room left ("can't cause the total
+            // number of +1/+0 counters on ~ to be greater than four", Clockwork Avian: 4 less what's on it).
+            int? xMax = a.XMax.Length > 0 ? _game.XCap(Me, a.XMax) : null;
+            string xNote = xMax is int xm0 ? $"X can't be greater than {a.XMax} ({xm0})." : "";
+            if (CardRules.AbilityCounterCap(a.Text) is { } room && Me.Find(c.Id) is { } self)
+            {
+                int on = self.Counters.GetValueOrDefault(room.Kind);
+                xMax = Math.Max(0, room.Max - on);
+                xNote = $"Up to {xMax} more: {on} of {room.Max} {room.Kind} counters on it.";
+            }
+            _payMark = -1;
+            bool paysMana = a.Kind != AbilityKind.Spell && a.ManaCost.Length > 0 && S.TapForMana;
             if (a.HasX && c.ChosenX > 0 && a.Kind == AbilityKind.Spell)
             {
                 x = c.ChosenX;                                                    // given in the pay window as it was cast
                 c.ChosenX = 0;
             }
+            else if (paysMana)
+            {
+                // An ability's mana ("{X}, {T}: …", "{2}{R}: …"): the pay window, like a spell (pool first, then what you tick).
+                int mark = _game.UndoMark;
+                var sources = Me.Battlefield
+                    .Where(o => !o.Tapped && o.MergedInto == 0 && o.Id != c.Id && !(o.IsCreatureNow && Keywords.IsSick(o, _game.Turn, Keywords.For(o, Me, _game.Seats, _game.ActiveSeat))))
+                    .Select(o => (Card: o, Options: Mana(o)))
+                    .Where(t => t.Options.Count > 0)
+                    .Select(t => (t.Card, t.Options, Makes: t.Options.Select(op => ManaPayment.Makes(t.Card, op, Me, _game.Seats)).ToArray()))
+                    .ToList();
+                var pay = new ManaPayDialog(this, c, false, 0, new Dictionary<string, int>(Me.Mana), sources, a.ManaCost, a.Label,
+                                            xMax: a.HasX ? xMax : null, xNote: a.HasX ? xNote : "", startX: a.HasX && xMax is int s0 ? Math.Min(1, s0) : 0);
+                pay.ShowDialog();
+                if (pay.Result == ManaPayDialog.Outcome.Cancel) return;
+                x = a.HasX ? pay.X : 0;
+                // Tapped mana goes into the pool; the ability takes its cost out of it as it's done (one Undo with it).
+                if (pay.Result == ManaPayDialog.Outcome.Pay && pay.Taps.Count > 0) { _game.PayForSpell(Me, c, "", pay.Taps); _payMark = mark; }
+            }
             else if (a.HasX)
             {
-                string? s = BreakersOfE.Views.Dialogs.TextPromptDialog.Ask(this, c.ShownName, "What's X?", "1");
+                string? s = BreakersOfE.Views.Dialogs.TextPromptDialog.Ask(this, c.ShownName, xMax is int top ? $"What's X? ({xNote})" : "What's X?", xMax is int t1 ? Math.Min(1, t1).ToString() : "1");
                 if (s == null || !int.TryParse(s.Trim(), out x) || x < 0) return;
                 x = Math.Min(x, 200);
+            }
+            if (xMax is int cap && x > cap && a.XMax.Length > 0)
+            {
+                System.Windows.MessageBox.Show(this, $"{c.ShownName}: X can't be greater than {a.XMax} ({cap}). X = {cap}.", "X", MessageBoxButton.OK, MessageBoxImage.Information);
+                x = cap;
+            }
+            // Blight X: X -1/-1 counters on a creature of yours, picked next (no creature: it can't be paid).
+            if (a.Choices.Any(ch => ch.Kind == ChoiceKind.PutCounter && ch.Amount < 0))
+            {
+                if (!Me.Battlefield.Any(o => o.IsCreatureNow && o.MergedInto == 0))
+                {
+                    System.Windows.MessageBox.Show(this, $"{c.ShownName}: blight X needs a creature of yours to put the -1/-1 counters on, and you have none.", "Blight", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+                _game.Note($"{c.ShownName}: blight {x}: pick the creature for the {x} -1/-1 counter{(x == 1 ? "" : "s")}.");
             }
             // "Discard X cards", "Sacrifice X creatures": as many as X.
             for (int i = a.Choices.Count - 1; i >= 0; i--)
@@ -286,16 +380,52 @@ namespace BreakersOfE.Views.Playtest
             m.IsOpen = true;
         }
 
-        /// <summary>"Choose two" / "Choose three" / "one or more": tick the modes (the menu stays open), then resolve them together.</summary>
+        /// <summary>Where Undo stood before an ability's mana was tapped: joined with the ability itself, so one Undo untaps them too.</summary>
+        private int _payMark = -1;
+
+        /// <summary>The modes still to do after the one running now (a "choose two" spell does them one after the other).</summary>
+        private Queue<Ability>? _modeQueue;
+        private int _modeCardId;
+
+        /// <summary>A mode to change (its costs) without touching the card's own read.</summary>
+        private static Ability CopyOf(Ability a, bool withCosts)
+        {
+            var copy = new Ability
+            {
+                Kind = a.Kind, From = a.From, Text = a.Text, CostText = a.CostText, EffectText = a.EffectText,
+                ChooseCount = a.ChooseCount, ChooseExactly = a.ChooseExactly, Escalate = a.Escalate,
+            };
+            copy.Effects.AddRange(a.Effects);
+            if (!withCosts) return copy;                                    // the spell's extra costs are paid once, with the first mode
+            copy.ManaCost = a.ManaCost; copy.Life = a.Life; copy.LifeX = a.LifeX; copy.HalfLife = a.HalfLife; copy.Energy = a.Energy; copy.Timing = a.Timing;
+            copy.Choices.AddRange(a.Choices);
+            copy.OtherCosts.AddRange(a.OtherCosts);
+            return copy;
+        }
+
+        /// <summary>The next mode of a "choose two" spell, once the one before is done.</summary>
+        private void NextMode(GameCard c)
+        {
+            if (_modeQueue is not { Count: > 0 } q || _modeCardId != c.Id) { _modeQueue = null; return; }
+            var next = q.Dequeue();
+            var card = _game.FindAny(c.Id) ?? c;
+            Dispatcher.BeginInvoke(new Action(() => UseAbility(card, next)), System.Windows.Threading.DispatcherPriority.Background);
+        }
+
+        /// <summary>"Choose two" / "Choose three" / "one or more": tick the modes (the menu stays open), then they're done one after the other.</summary>
         private void ChooseModes(GameCard c, List<Ability> modes, double x, double y)
         {
             int most = modes[0].ChooseCount;
+            bool exactly = modes[0].ChooseExactly;
             var picked = new List<Ability>();
             var m = new ContextMenu { Placement = PlacementMode.MousePoint, StaysOpen = true };
             var go = new MenuItem { Header = "Resolve with the ticked modes", IsEnabled = false, FontWeight = FontWeights.SemiBold };
+            string esc = modes[0].Escalate;
             m.Items.Add(new MenuItem
             {
-                Header = most >= 99 ? $"{c.ShownName}: choose one or more" : $"{c.ShownName}: choose {most}", IsEnabled = false,
+                Header = (most >= 99 ? $"{c.ShownName}: choose one or more" : exactly ? $"{c.ShownName}: choose exactly {most}" : $"{c.ShownName}: choose up to {most}") +
+                         (esc.Length > 0 ? $" (escalate: {esc} for each mode after the first)" : ""),
+                IsEnabled = false,
             });
             foreach (var mode in modes)
             {
@@ -304,7 +434,8 @@ namespace BreakersOfE.Views.Playtest
                 mi.Click += (_, _) =>
                 {
                     if (mi.IsChecked) picked.Add(pick); else picked.Remove(pick);
-                    go.IsEnabled = picked.Count > 0 && picked.Count <= most;
+                    go.IsEnabled = exactly ? picked.Count == most : picked.Count > 0 && picked.Count <= most;
+                    go.Header = exactly && picked.Count != most ? $"Resolve (tick {most}: {picked.Count} ticked)" : "Resolve with the ticked modes";
                 };
                 m.Items.Add(mi);
             }
@@ -312,15 +443,20 @@ namespace BreakersOfE.Views.Playtest
             go.Click += (_, _) =>
             {
                 m.IsOpen = false;
-                var all = new Ability
+                // Each mode on its own, in the order printed: its own target, its own player (one at a time, as the rules say).
+                var order = modes.Where(picked.Contains).Select((a, i) => CopyOf(a, i == 0)).ToList();
+                var first = order[0];
+                int extra = order.Count - 1;
+                if (extra > 0 && esc.Length > 0)
                 {
-                    Kind = AbilityKind.Spell, From = Zone.Stack, Text = string.Join(" • ", picked.Select(p => p.Text)),
-                    EffectText = string.Join(" ", picked.Select(p => p.EffectText)),
-                };
-                foreach (var p in picked) all.Effects.AddRange(p.Effects);
-                all.Choices.AddRange(modes[0].Choices);
-                all.OtherCosts.AddRange(modes[0].OtherCosts);
-                UseAbility(c, all);
+                    // Escalate: "Tap an untapped creature you control" is picked like any cost; anything else is noted for you to pay.
+                    if (System.Text.RegularExpressions.Regex.IsMatch(esc, @"^Tap an untapped creature you control$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                        first.Choices.Add(new CostChoice(ChoiceKind.Tap, extra, "creature", Text: $"Escalate: tap {extra} untapped creature{(extra == 1 ? "" : "s")} you control"));
+                    else _game.Note($"{c.ShownName}: escalate — pay {esc} {extra} time{(extra == 1 ? "" : "s")} (one for each mode after the first).");
+                }
+                _modeQueue = new Queue<Ability>(order.Skip(1));
+                _modeCardId = c.Id;
+                UseAbility(c, first);
             };
             m.Items.Add(go);
             m.Items.Add(Item("Just resolve it (I'll do the rest)", () => { m.IsOpen = false; _game.Resolve(c, x, y); }));
@@ -380,6 +516,7 @@ namespace BreakersOfE.Views.Playtest
                 ChoiceKind.ExileFromGraveyard => Me.Graveyard,
                 ChoiceKind.Discard => Me.Hand,
                 ChoiceKind.Tap => Me.Battlefield.Where(o => !o.Tapped && o.MergedInto == 0),
+                ChoiceKind.PutCounter => Me.Battlefield.Where(o => o.MergedInto == 0 && o.IsCreatureNow),
                 ChoiceKind.RemoveCounter => Me.Battlefield.Where(o => o.MergedInto == 0 &&
                                                                  (choice.Counter.Length > 0 ? o.Counters.GetValueOrDefault(choice.Counter) > 0 : o.Counters.Count > 0)),
                 _ => Me.Battlefield.Where(o => o.MergedInto == 0),
@@ -419,7 +556,7 @@ namespace BreakersOfE.Views.Playtest
             {
                 ChoiceKind.Sacrifice => "Sacrifice", ChoiceKind.Tap => "Tap", ChoiceKind.ExileFromGraveyard => "Exile",
                 ChoiceKind.Discard => "Discard", ChoiceKind.ExileFromBattlefield => "Exile",
-                ChoiceKind.RemoveCounter => "Remove a counter from", ChoiceKind.PutCounter => "Put a counter on", _ => "Return",
+                ChoiceKind.RemoveCounter => "Remove a counter from", ChoiceKind.PutCounter => "Put the counters on", ChoiceKind.Choose => "Choose", _ => "Return",
             };
             var m = new ContextMenu { Placement = PlacementMode.MousePoint };
             m.Items.Add(new MenuItem { Header = $"{c.ShownName}: {verb} {(need == 1 ? "one" : $"{need} more")} ({choice.Text.Replace("~", c.ShownName)})", IsEnabled = false });
@@ -539,8 +676,60 @@ namespace BreakersOfE.Views.Playtest
         private void PickAbilityTarget(GameCard c, Ability a, int x, List<int> paid)
         {
             _pendingAbility = (a, x, paid);
+            // "Destroy target land" (Melt Terrain): the player first (opponents first), then a window of that player's lands that
+            // fit: basic and nonbasic apart, tapped first, a line, then untapped (a pile on the table can't be told apart).
+            if (!a.NeedsTwoTargets && LandTargetFilter(a) is { } landFilter)
+            {
+                var owners = _game.Seats.Where(s => s.Battlefield.Any(o => o.MergedInto == 0 && o.IsLandNow && Abilities.Fits(o, landFilter)))
+                                  .OrderBy(s => s.Index == Me.Index ? 1 : 0).ThenBy(s => s.Index).ToList();
+                if (owners.Count > 0)
+                {
+                    var m = new ContextMenu { Placement = PlacementMode.MousePoint };
+                    m.Items.Add(new MenuItem { Header = $"{c.ShownName}: whose land?", IsEnabled = false });
+                    foreach (var owner in owners)
+                    {
+                        var who = owner;
+                        int count = who.Battlefield.Count(o => o.MergedInto == 0 && o.IsLandNow && Abilities.Fits(o, landFilter));
+                        m.Items.Add(Item($"{(who.Index == Me.Index ? "Yours" : who.Name)} ({count} land{(count == 1 ? "" : "s")})", () => PickLandOf(c, who, landFilter)));
+                    }
+                    m.Items.Add(new Separator());
+                    m.Items.Add(Item("Cancel", () => { _pendingAbility = null; Render(); }));
+                    Render();
+                    m.IsOpen = true;
+                    return;
+                }
+            }
             StartPick(c, PickKind.Ability);
             if (_pick == null) _pendingAbility = null;                     // nothing to pick
+        }
+
+        /// <summary>That player's lands for a land target: basic and nonbasic apart, tapped first, then untapped.</summary>
+        private void PickLandOf(GameCard c, Seat who, string landFilter)
+        {
+            var lands = who.Battlefield.Where(o => o.MergedInto == 0 && o.IsLandNow && Abilities.Fits(o, landFilter))
+                           .OrderBy(o => o.IsBasicLand ? 0 : 1).ThenBy(o => o.Tapped ? 0 : 1).ThenBy(o => o.ShownName).ToList();
+            var dlg = new CardPickWindow(this, $"{c.ShownName}: pick the target", $"{(who.Index == Me.Index ? "Your" : who.Name + "'s")} lands.", lands, 1, 1,
+                                         caption: o => o.ShownName,
+                                         groupOf: o => (o.IsBasicLand ? "Basic lands" : "Nonbasic lands", o.Tapped ? "Tapped" : "Untapped"));
+            if (dlg.ShowDialog() != true || dlg.Picked.Count == 0 || _game.FindAny(dlg.Picked[0]) is not { } land) { _pendingAbility = null; Render(); return; }
+            _pick = (c.Id, PickKind.Ability, false);
+            _exactTarget = true;                                                 // picked in the window: no "Which one?" for its pile
+            try { CompletePick(land); }
+            finally { _exactTarget = false; }
+        }
+
+        /// <summary>The target was picked card by card (the land window): a pile on the table isn't asked about again.</summary>
+        private bool _exactTarget;
+
+        /// <summary>The kind of land an ability targets ("land", "nonbasic land"), or null when its target isn't a land.</summary>
+        private static string? LandTargetFilter(Ability a)
+        {
+            foreach (var ef in a.Effects.Where(x => x.On == EffectOn.Target))
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(ef.Text, @"\btarget ((?:(?:non)?basic |tapped |untapped |non\w+ )*)lands?\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (m.Success) return Abilities.FilterFor((m.Groups[1].Value.Replace("tapped ", "").Replace("untapped ", "") + "land").Trim());
+            }
+            return null;
         }
 
         /// <summary>Activate it, then do what's left: look at or search the library, discard, make a token by hand.</summary>
@@ -548,6 +737,7 @@ namespace BreakersOfE.Views.Playtest
                                 List<(int Target, int Amount)>? spread = null, int target2 = 0)
         {
             var left = _game.Activate(Me, c, a, target, x, TokenFor, paid, card => FreeSpot(card.Lane, _game.Seats[card.Seat]), spread, target2);
+            if (_payMark >= 0) { _game.JoinUndoSince(_payMark); _payMark = -1; }   // the mana tapped for it and the ability: one Undo
             foreach (var f in left)
             {
                 switch (f.Kind)
@@ -558,6 +748,18 @@ namespace BreakersOfE.Views.Playtest
                         break;
                     case EffectKind.Scry:
                     case EffectKind.Surveil:
+                        if (Me.Library.Count > 0)
+                        {
+                            // Scry: each on top or the bottom; surveil: on top or into the graveyard. A look only, not a reveal.
+                            bool surveil = f.Kind == EffectKind.Surveil;
+                            var looked = Me.Library.Take(Math.Max(1, f.N)).ToList();
+                            Render();
+                            var sw = new ScryWindow(this, c.ShownName, looked, surveil);
+                            if (sw.ShowDialog() == true) _game.ArrangeTop(Me, sw.Top, sw.Rest, surveil);
+                            else _game.Note($"{c.ShownName}: {(surveil ? "surveil" : "scry")} {looked.Count}: all kept on top.");
+                            Render();
+                        }
+                        break;
                     case EffectKind.LookTop:
                         if (Me.Library.Count > 0) OpenBrowser(Zone.Library, Math.Max(1, f.N));
                         break;
@@ -724,6 +926,9 @@ namespace BreakersOfE.Views.Playtest
             }
             // Edicts with a choice: each player chooses what they sacrifice, one after the other.
             ChooseSacrifices(left.Where(f => f.Kind == EffectKind.OpponentSacrifices && f.Choices != null).ToList(), 0);
+            // The last time counter came off a suspended card (Greater Gargadon): it's cast now.
+            if (_game.SuspendReady.Count > 0) Dispatcher.BeginInvoke(new Action(AskSuspended), System.Windows.Threading.DispatcherPriority.Background);
+            NextMode(c);                                                     // "choose two": the next mode
         }
 
         /// <summary>"Each opponent sacrifices a creature": the player picks which (a menu of the ones that qualify), then the next player.</summary>
@@ -746,7 +951,11 @@ namespace BreakersOfE.Views.Playtest
                 };
                 mi.Click += (_, _) =>
                 {
+                    // "You gain life equal to that creature's toughness" (Consuming Vapors): from the one they picked.
+                    int? stat = f.What.EndsWith(":power") ? pick.PowerNow : f.What.EndsWith(":toughness") ? pick.ToughnessNow : f.What.EndsWith(":mana value") ? (int)pick.Card.ManaValue : null;
                     _game.Move(pick, Zone.Graveyard);
+                    if (stat is int life && life > 0 && f.What.StartsWith("gain:")) { _game.ChangeLife(Me, life); _game.Note($"{f.Text}: you gain {life} life ({pick.ShownName})."); }
+                    else if (stat is int loss && loss > 0 && f.What.StartsWith("lose:")) { _game.ChangeLife(Me, -loss); _game.Note($"{f.Text}: you lose {loss} life ({pick.ShownName})."); }
                     if (f.N > 1)
                     {
                         var rest = f with { N = f.N - 1, Choices = f.Choices!.Where(id => id != pick.Id).ToList() };
@@ -840,6 +1049,7 @@ namespace BreakersOfE.Views.Playtest
                 foreach (var t in PlaytestDecks.AllTokens())
                 {
                     int s = Score(t.Name, t.TypeLine, t.Power, t.Toughness, t.Colors, t.OracleText);
+                    if (s >= 0 && PlaytestDecks.NoRealPicture(t.ScryfallId)) s -= 1;            // a printing with a real picture first
                     if (s > bestScore) { bestScore = s; best = Services.DeckService.FromTokenCard(t); layout = t.Layout ?? ""; }
                 }
             // No token printed at that size ("create a 3/3 colorless Construct": Metallurgic Summonings' X/X): the nearest of that kind,

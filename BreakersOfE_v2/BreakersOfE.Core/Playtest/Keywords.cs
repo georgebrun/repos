@@ -146,6 +146,6 @@ namespace BreakersOfE.Playtest
         /// doesn't have haste.
         /// </summary>
         public static bool IsSick(GameCard c, int turn, IReadOnlyCollection<string> keywords) =>
-            c.IsCreatureNow && c.EnteredTurn == turn && turn > 0 && !keywords.Contains("Haste");
+            c.IsCreatureNow && c.EnteredTurn == turn && turn > 0 && !c.NoSickness && !keywords.Contains("Haste");
     }
 }

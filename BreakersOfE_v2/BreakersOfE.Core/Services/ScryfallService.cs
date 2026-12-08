@@ -1224,6 +1224,7 @@ namespace BreakersOfE.Services
             ImageSmallUrl = GetImageUri(c, "small"),
             ImageNormalUrl = GetImageUri(c, "normal"),
             Layout = GetString(c, "layout"),
+            ImageStatus = GetString(c, "image_status"),
             IsFoil = HasFinish(c, "foil"),
             IsNonFoil = HasFinish(c, "nonfoil"),
                 IsEtched = HasFinish(c, "etched"),

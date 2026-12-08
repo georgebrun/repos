@@ -77,6 +77,9 @@ namespace BreakersOfE.Playtest
         /// <summary>The emblems this player has ("You have no maximum hand size."): kept in the command zone for the game.</summary>
         public List<string> Emblems { get; set; } = new();
 
+        /// <summary>Who gave each emblem (the planeswalker's name, by the same index as <see cref="Emblems"/>): finds its emblem card.</summary>
+        public List<string> EmblemFrom { get; set; } = new();
+
         /// <summary>An emblem or a permanent says "You have no maximum hand size".</summary>
         public bool NoMaxHandSize =>
             Emblems.Any(e => e.Contains("no maximum hand size", StringComparison.OrdinalIgnoreCase)) ||
@@ -153,7 +156,7 @@ namespace BreakersOfE.Playtest
                 Graveyard = Copy(Graveyard), Exile = Copy(Exile), Command = Copy(Command), Sideboard = Copy(Sideboard),
                 Stack = Copy(Stack), Poison = Poison, Energy = Energy, Experience = Experience,
                 Mana = new Dictionary<string, int>(Mana), KeepManaThisTurn = KeepManaThisTurn,
-                AtNextEndStep = new List<string>(AtNextEndStep), AtNextUpkeep = new List<string>(AtNextUpkeep), Emblems = new List<string>(Emblems),
+                AtNextEndStep = new List<string>(AtNextEndStep), AtNextUpkeep = new List<string>(AtNextUpkeep), Emblems = new List<string>(Emblems), EmblemFrom = new List<string>(EmblemFrom),
                 Tokens = Tokens,
                 Mulligans = Mulligans, Kept = Kept, BottomPending = BottomPending, TopRevealed = TopRevealed,
                 CommanderCasts = new Dictionary<int, int>(CommanderCasts),

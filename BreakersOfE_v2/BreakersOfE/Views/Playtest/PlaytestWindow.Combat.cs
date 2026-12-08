@@ -137,7 +137,7 @@ namespace BreakersOfE.Views.Playtest
         /// <summary>A menu of what to attack: the player, or one of their planeswalkers (battles) with its loyalty.</summary>
         private void AttackMenu(FrameworkElement at, string header, Action<int> pick)
         {
-            var m = new ContextMenu { PlacementTarget = at, Placement = PlacementMode.Bottom };
+            var m = new ContextMenu { PlacementTarget = at.IsVisible ? at : null, Placement = at.IsVisible ? PlacementMode.Bottom : PlacementMode.MousePoint };
             m.Items.Add(new MenuItem { Header = header, IsEnabled = false });
             m.Items.Add(Item(Defender!.Name, () => pick(0)));
             foreach (var w in AttackableWalkers())
@@ -201,7 +201,7 @@ namespace BreakersOfE.Views.Playtest
                 var order = BarButton("Damage Order…", () => { }, "Which blocker takes its damage first");
                 order.Click += (_, _) =>
                 {
-                    var m = new ContextMenu { PlacementTarget = order, Placement = PlacementMode.Bottom };
+                    var m = new ContextMenu { PlacementTarget = order.IsVisible ? order : null, Placement = order.IsVisible ? PlacementMode.Bottom : PlacementMode.MousePoint };
                     m.Items.Add(new MenuItem { Header = $"{c.ShownName} deals damage in this order (click one to put it first):", IsEnabled = false });
                     foreach (var b in _game.Seats.SelectMany(s => s.Battlefield).Where(b => b.Blocking == c.Id).OrderBy(b => b.BlockOrder).ToList())
                     {
@@ -217,7 +217,7 @@ namespace BreakersOfE.Views.Playtest
                 var block = BarButton(c.Blocking != 0 ? "Blocking…" : "Block…", () => { }, "Choose the attacker it blocks");
                 block.Click += (_, _) =>
                 {
-                    var m = new ContextMenu { PlacementTarget = block, Placement = PlacementMode.Bottom };
+                    var m = new ContextMenu { PlacementTarget = block.IsVisible ? block : null, Placement = block.IsVisible ? PlacementMode.Bottom : PlacementMode.MousePoint };
                     foreach (var a in _game.Seats.SelectMany(s => s.Battlefield.Where(o => o.Attacking)))
                     {
                         var attacker = a;

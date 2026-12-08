@@ -56,6 +56,14 @@ namespace BreakersOfE.Views.Playtest
             _pick = null;
             var c = Find(p.CardId);
             while (target.MergedInto != 0 && Find(target.MergedInto) is { } top) target = top;
+            // A pile of basic lands clicked as a target: which one (tapped or untapped) in a window.
+            if (p.Kind == PickKind.Ability && !_exactTarget && Me.Find(target.Id) != null && PileOf(target) is { Count: > 1 } pile)
+            {
+                var dlg = new CardPickWindow(this, "Which one?", $"{target.FaceName(0)} ×{pile.Count}: pick the one to target.", pile.OrderBy(o => o.Tapped ? 0 : 1).ToList(), 1, 1,
+                                             caption: o => o.ShownName, groupOf: o => (target.FaceName(0), o.Tapped ? "Tapped" : "Untapped"));
+                if (dlg.ShowDialog() != true || dlg.Picked.Count == 0 || Me.Find(dlg.Picked[0]) is not { } one) { _pendingAbility = null; _spread = null; _firstTarget = 0; Render(); return; }
+                target = one;
+            }
             if (p.Kind == PickKind.Ability)
             {
                 if (c == null || _pendingAbility is not { } pa) { _pendingAbility = null; _spread = null; _firstTarget = 0; Render(); return; }
@@ -266,6 +274,7 @@ namespace BreakersOfE.Views.Playtest
             ShowInPanel(c);
             for (int k = 0; k < _fan.Count; k++)
                 Panel.SetZIndex(_fan[k].Visual, _fan[k].Card.Id == _hoverId ? 1000 : _fan.Count - k);
+            ShowGrown(c, _fan[i].Visual);                                        // grown like any card under the mouse
         }
 
         /// <summary>The hint over the hand while picking.</summary>

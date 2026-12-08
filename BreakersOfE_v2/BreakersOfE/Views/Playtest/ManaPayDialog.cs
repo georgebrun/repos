@@ -41,10 +41,16 @@ namespace BreakersOfE.Views.Playtest
         /// <summary>A cost of its own instead of the card's (a kicker: "{5}"); null = the card's mana cost.</summary>
         private readonly string? _fixedCost;
 
+        /// <summary>The most X can be ("X can't be greater than …", an ability's room left); null = no limit.</summary>
+        private readonly int? _xMax;
+        private bool _settingX;                                              // X set from the clicked mana: don't re-suggest
+
         public ManaPayDialog(Window owner, GameCard card, bool back, int tax, IReadOnlyDictionary<string, int> pool,
-                             IReadOnlyList<(GameCard Card, List<ManaOption> Options, string[] Makes)> sources, string? fixedCost = null, string what = "")
+                             IReadOnlyList<(GameCard Card, List<ManaOption> Options, string[] Makes)> sources, string? fixedCost = null, string what = "",
+                             int? xMax = null, string xNote = "", int startX = 0)
         {
-            _card = card; _back = back; _tax = tax; _pool = pool; _sources = sources; _fixedCost = fixedCost;
+            _card = card; _back = back; _tax = tax; _pool = pool; _sources = sources; _fixedCost = fixedCost; _xMax = xMax;
+            if (startX > 0) _x.Text = startX.ToString();
             Owner = owner;
             Title = (what.Length > 0 ? what + " for " : "Pay for ") + card.FaceName(back ? 1 : 0);
             Width = 620;
@@ -60,13 +66,16 @@ namespace BreakersOfE.Views.Playtest
             var head = new StackPanel { Orientation = Orientation.Horizontal };
             head.Children.Add(new TextBlock { Text = $"{card.FaceName(back ? 1 : 0)}: pay ", FontSize = 16, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
             head.Children.Add(_costRow);
-            if (fixedCost == null && ManaPayment.HasX(card, back))
+            if (HasX)
             {
                 head.Children.Add(new TextBlock { Text = "   X =", VerticalAlignment = VerticalAlignment.Center });
                 head.Children.Add(_x);
-                _x.TextChanged += (_, _) => { Suggest(); Rebuild(); };
+                _x.TextChanged += (_, _) => { if (!_settingX) Suggest(); Rebuild(); };
             }
             root.Children.Add(head);
+            if (HasX)
+                root.Children.Add(Small((xNote.Length > 0 ? xNote + " " : _xMax is int mx ? $"X can be at most {mx}. " : "") +
+                                        "Type X, or click mana sources: each one past the rest of the cost adds 1 to X."));
             if (tax > 0) root.Children.Add(Small($"Commander tax {{{tax}}} included."));
             root.Children.Add(Small(pool.Values.Sum() > 0
                 ? "Your pool pays first: " + ManaSources.Symbols(string.Concat(pool.SelectMany(kv => Enumerable.Repeat(kv.Key, kv.Value)))) + "."
@@ -105,8 +114,38 @@ namespace BreakersOfE.Views.Playtest
             return t;
         }
 
-        private int CurrentX() => int.TryParse(_x.Text.Trim(), out int n) && n > 0 ? Math.Min(n, 99) : 0;
-        private string CurrentCost() => _fixedCost ?? ManaPayment.CostOf(_card, _back, _tax, CurrentX());
+        /// <summary>Whether this cost has an X: the card's own, or a given cost with {X} (an ability's "{X}, {T}: …").</summary>
+        private bool HasX => _fixedCost != null ? _fixedCost.Contains("{X}", StringComparison.OrdinalIgnoreCase) : ManaPayment.HasX(_card, _back);
+
+        private int CurrentX()
+        {
+            int n = int.TryParse(_x.Text.Trim(), out int v) && v > 0 ? Math.Min(v, 99) : 0;
+            return _xMax is int max ? Math.Min(n, Math.Max(0, max)) : n;
+        }
+
+        private string CurrentCost(int? x = null)
+        {
+            int xv = x ?? CurrentX();
+            if (_fixedCost == null) return ManaPayment.CostOf(_card, _back, _tax, xv);
+            return Regex.Replace(_fixedCost, @"\{X\}", xv > 0 ? "{" + xv + "}" : "", RegexOptions.IgnoreCase);
+        }
+
+        /// <summary>
+        /// X from the mana clicked: the pool and the ticked sources, less the rest of the cost ({B}{B} for Black Sun's Zenith).
+        /// </summary>
+        private void XFromClicks()
+        {
+            if (!HasX) return;
+            if (CurrentCost(0) == CurrentCost(1)) return;                      // X isn't paid in mana (Soul Immolation's blight): the X you typed stays
+            var made = _sources.Where(s => _picked.ContainsKey(s.Card.Id)).Select(s => s.Makes[_picked[s.Card.Id]]);
+            int have = ManaPayment.After(_pool, made).Values.Sum();
+            int rest = ManaPayment.Short(new Dictionary<string, int>(), CurrentCost(0));
+            int x = Math.Max(0, have - rest);
+            if (_xMax is int max) x = Math.Min(x, Math.Max(0, max));
+            _settingX = true;
+            try { _x.Text = x.ToString(); }
+            finally { _settingX = false; }
+        }
 
         private void Suggest()
         {
@@ -160,6 +199,7 @@ namespace BreakersOfE.Views.Playtest
                     box.SelectionChanged += (_, _) =>
                     {
                         _picked[s.Card.Id] = Math.Max(0, box.SelectedIndex);
+                        XFromClicks();
                         Rebuild();
                     };
                     sp.Children.Add(box);
@@ -169,6 +209,7 @@ namespace BreakersOfE.Views.Playtest
                 {
                     if (e.OriginalSource is DependencyObject d && FindParent<ComboBox>(d) != null) return;   // choosing in the box
                     if (!_picked.Remove(s.Card.Id)) _picked[s.Card.Id] = 0;
+                    XFromClicks();
                     Rebuild();
                 };
                 _tiles.Children.Add(tile);

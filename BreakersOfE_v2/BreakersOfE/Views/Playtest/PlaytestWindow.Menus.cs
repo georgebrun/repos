@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -38,6 +39,14 @@ namespace BreakersOfE.Views.Playtest
             var c = Find(id);
             if (c == null) return;
             var m = new ContextMenu();
+            // The quick actions first (what the bar over the card used to have: Attack, Block, Loyalty ±1, its abilities …).
+            var quick = QuickActions(c, zone, new HashSet<string>
+            {
+                "Tap", "Untap", "Turn Over", "Flip", "Zoom", "⋯", "Unattach", "Attach…", "Play", "Play…", "Play Tapped", "Face Down", "Discard",
+                "Resolve", "Counter", "Look Through", "To Hand", "Mana…", "Tap 1", "Untap 1", "Untap All",
+            });
+            foreach (var q in quick) m.Items.Add(q);
+            if (quick.Count > 0) m.Items.Add(new Separator());
             switch (zone)
             {
                 case Zone.Battlefield:
@@ -51,8 +60,10 @@ namespace BreakersOfE.Views.Playtest
                         m.Items.Add(new MenuItem { Header = "One of the pile:", IsEnabled = false });
                     }
                     m.Items.Add(Item(c.Tapped ? "Untap" : "Tap", () => ToggleTap(c), "Enter"));
+                    if (c.IsCreatureNow && Keywords.IsSick(c, _game.Turn, Keywords.For(c, Me, _game.Seats, _game.ActiveSeat)))
+                        m.Items.Add(Item("Remove Summoning Sickness", () => _game.RemoveSickness(c)));
                     if (ManaMenu(c) is { } mana) m.Items.Add(mana);
-                    if (AbilitiesMenu(c) is { } abilities) m.Items.Add(abilities);
+                    if (AbilitiesHere(c).Count > 3 && AbilitiesMenu(c) is { } abilities) m.Items.Add(abilities);   // three or fewer: at the top already
                     if (c.HasBack) m.Items.Add(Item("Turn Over", () => _game.TurnOver(c), "T"));
                     if (c.CanFlip) m.Items.Add(Item(c.Flipped ? "Flip Back" : "Flip", () => _game.Flip(c), "F"));
                     m.Items.Add(Item(c.FaceDown ? "Turn Face Up" : "Turn Face Down", () => _game.SetFaceDown(c, !c.FaceDown)));
@@ -76,7 +87,7 @@ namespace BreakersOfE.Views.Playtest
                     m.Items.Add(Item("Play Face Down", () => PlayCard(c, faceDown: true)));
                     if (c.IsAura || c.IsEquipment) m.Items.Add(Item("Attach To…", () => StartPick(c, PickKind.Attach)));
                     if (c.HasMutate) m.Items.Add(Item("Mutate Onto…", () => StartPick(c, PickKind.Mutate)));
-                    if (AbilitiesMenu(c) is { } cycle) m.Items.Add(cycle);
+                    if (AbilitiesHere(c).Count > 3 && AbilitiesMenu(c) is { } cycle) m.Items.Add(cycle);
                     m.Items.Add(new Separator());
                     m.Items.Add(Item("Discard", () => _game.Move(c, Zone.Graveyard), "G"));
                     m.Items.Add(Item("Exile", () => _game.Move(c, Zone.Exile), "E"));
@@ -97,6 +108,16 @@ namespace BreakersOfE.Views.Playtest
                     ShowLibraryTopMenu(id);
                     return;
                 default:                                                 // the top card of the graveyard or exile
+                    // A suspended card's own abilities that work from exile (Greater Gargadon: sacrifice to remove a time counter).
+                    if (zone == Zone.Exile && c.Seat == Me.Index)
+                    {
+                        foreach (var ea in Game.ExileAbilities(c))
+                        {
+                            var use = ea;
+                            m.Items.Add(Item(use.Label.Replace("~", c.ShownName), () => UseAbility(c, use)));
+                        }
+                        if (Game.ExileAbilities(c).Count > 0) m.Items.Add(new Separator());
+                    }
                     m.Items.Add(Item($"Look Through the {Game.ZoneWord(zone)}…", () => OpenBrowser(zone)));
                     m.Items.Add(new Separator());
                     m.Items.Add(MoveMenu(c, zone));

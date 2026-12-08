@@ -149,18 +149,17 @@ namespace BreakersOfE.Views.Playtest
             return b;
         }
 
-        /// <summary>After drawing: the selected card's actions, just above it (below when there's no room).</summary>
-        private void PlaceActionBar()
-        {
-            ActionLayer.Children.Clear();
-            var c = Find(_selectedId);
-            if (c == null || _drag?.Started == true || ZoomLayer.Visibility == Visibility.Visible) return;
-            if (!_visuals.TryGetValue(c.Id, out var v) || !v.IsVisible) return;
-            var zone = Me.ZoneOf(c);
-            if (zone == null) return;
+        /// <summary>
+        /// After drawing: nothing floats over the cards any more (the card's text stays readable). A card's actions are on its
+        /// right-click menu (<see cref="ShowCardMenu"/>), the ones that used to be on the bar first.
+        /// </summary>
+        private void PlaceActionBar() => ActionLayer.Children.Clear();
 
+        /// <summary>The card's quick actions where it is (Attack, Block, Tap, Loyalty ±1, its abilities …), as buttons.</summary>
+        private StackPanel BuildActionRow(GameCard c, Zone zone)
+        {
             var row = new StackPanel { Orientation = Orientation.Horizontal };
-            switch (zone.Value)
+            switch (zone)
             {
                 case Zone.Hand:
                     row.Children.Add(BarButton(c.IsModal ? "Play…" : "Play", () => PlayCard(c), "Play it (Enter)"));
@@ -206,42 +205,31 @@ namespace BreakersOfE.Views.Playtest
                     break;
                 case Zone.Graveyard:
                 case Zone.Exile:
-                    row.Children.Add(BarButton("Look Through", () => OpenBrowser(zone.Value), $"The whole {Game.ZoneWord(zone.Value)} (Enter)"));
+                    row.Children.Add(BarButton("Look Through", () => OpenBrowser(zone), $"The whole {Game.ZoneWord(zone)} (Enter)"));
                     row.Children.Add(BarButton("To Hand", () => _game.Move(c, Zone.Hand), "H"));
                     break;
             }
-            row.Children.Add(BarButton("Zoom", () => Zoom(c), "Z, or double-click"));
-            var more = BarButton("⋯", () => { }, "Everything else (right-click)");
-            more.Click += (_, _) => ShowCardMenu(c.Id, zone.Value, more);
-            row.Children.Add(more);
+            return row;
+        }
 
-            var bar = new Border
+        /// <summary>
+        /// The quick actions as menu items for the top of the right-click menu: each does what its button did. Ones the menu
+        /// already has (Tap, Turn Over, Zoom …) are left to the menu.
+        /// </summary>
+        private List<object> QuickActions(GameCard c, Zone zone, ICollection<string> already)
+        {
+            var list = new List<object>();
+            foreach (var b in BuildActionRow(c, zone).Children.OfType<Button>())
             {
-                Child = row, Padding = new Thickness(5), CornerRadius = new CornerRadius(8),
-                Background = new SolidColorBrush(Color.FromArgb(235, 28, 30, 34)),
-                BorderBrush = Brushes.Gold, BorderThickness = new Thickness(1),
-            };
-            ActionLayer.Children.Add(bar);
-            bar.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            Rect box;
-            try
-            {
-                box = v.TransformToAncestor(Root).TransformBounds(new Rect(0, 0, v.ActualWidth, v.ActualHeight));
+                string header = b.Content?.ToString() ?? "";
+                if (header.Length == 0 || already.Contains(header) || header.EndsWith("▾") || header.StartsWith("Cast (+") || header.StartsWith("Tap All ")) continue;   // "Abilities (2) ▾": the menu's own Abilities list
+                var button = b;
+                var mi = new MenuItem { Header = header, ToolTip = b.ToolTip, FontWeight = FontWeights.SemiBold, IsEnabled = b.IsEnabled };
+                ToolTipService.SetShowOnDisabled(mi, true);                       // a greyed-out one says why (tapped, at its limit)
+                mi.Click += (_, _) => button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, button));
+                list.Add(mi);
             }
-            catch (InvalidOperationException)
-            {
-                ActionLayer.Children.Clear();                            // redrawn meanwhile: the next drawing places it
-                return;
-            }
-            double bw = bar.DesiredSize.Width, bh = bar.DesiredSize.Height;
-            double x = Math.Clamp(box.X + box.Width / 2 - bw / 2, 4, Math.Max(4, Root.ActualWidth - bw - 4));
-            double y = box.Y - bh - 6;
-            // Above the card, unless that's off the battlefield (over the toolbar): then below it.
-            double fieldTop = 0;
-            try { fieldTop = Field.TranslatePoint(new Point(0, 0), Root).Y; } catch (InvalidOperationException) { }
-            if (y < Math.Max(40, fieldTop)) y = Math.Min(box.Bottom + 6, Math.Max(4, Root.ActualHeight - bh - 4));
-            Canvas.SetLeft(bar, x);
-            Canvas.SetTop(bar, y);
+            return list;
         }
 
         // ── Zoom ─────────────────────────────────────────────────────────
@@ -273,6 +261,8 @@ namespace BreakersOfE.Views.Playtest
         /// <summary>The full-size picture for the zoom (the table's are smaller).</summary>
         private async Task SharpenAsync(Image img, Models.DeckCard card, bool back, int version)
         {
+            // A token drawn as its slip (no real picture): the slip is the picture, no sharper one to fetch.
+            if ((card.IsToken || card.IsTokenLine) && (PlaytestDecks.NoRealPicture(card.ScryfallId) || string.IsNullOrEmpty(back ? card.ImageBackUrl : card.ImageNormalUrl))) return;
             try
             {
                 var pic = await LanguagePicture(card, back, 0) ?? (back

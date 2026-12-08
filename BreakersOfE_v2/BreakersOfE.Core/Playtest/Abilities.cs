@@ -87,6 +87,10 @@ namespace BreakersOfE.Playtest
         ExchangeHandLibrary,
         /// <summary>"You may play land cards and cast spells from among cards exiled this way without paying their mana costs" (Gix): offered in a window.</summary>
         CastFromAmong,
+        /// <summary>"Destroy each nonland permanent with mana value equal to the number of charge counters on ~" (Ratchet Bomb): <see cref="Effect.What"/> "filter|kind".</summary>
+        DestroyByCounters,
+        /// <summary>"Reveal cards … until you reveal X land cards. Put those land cards onto the battlefield tapped and the rest on the bottom … in a random order" (Open the Way).</summary>
+        RevealLands,
         /// <summary>"They become 6/6 Elemental creatures. They're still lands" (Nissa): <see cref="Effect.What"/> "multi:6|6/6|Elemental|forever".</summary>
         Animate,
         /// <summary>"~ explores": the top card is revealed; a land goes to the hand, anything else puts a +1/+1 counter on ~ (the card stays on top or goes to the graveyard: yours).</summary>
@@ -168,7 +172,7 @@ namespace BreakersOfE.Playtest
     }
 
     /// <summary>A cost that's a choice of cards: what to sacrifice, tap, exile from the graveyard, discard or return.</summary>
-    public enum ChoiceKind { Sacrifice, Tap, ExileFromGraveyard, Discard, ReturnToHand, ExileFromBattlefield, RemoveCounter, PutCounter }
+    public enum ChoiceKind { Sacrifice, Tap, ExileFromGraveyard, Discard, ReturnToHand, ExileFromBattlefield, RemoveCounter, PutCounter, Choose }
 
     /// <summary>"Sacrifice another creature": Count 1, Filter "creature", Other. "Discard a card at random": Random.</summary>
     public sealed record CostChoice(ChoiceKind Kind, int Count, string Filter, bool Other = false, bool Random = false, string Text = "", string Counter = "", int Amount = 1,
@@ -247,8 +251,24 @@ namespace BreakersOfE.Playtest
         /// <summary>A mode of a spell that says "Choose two" (2), "Choose three" (3), "one or more" (99): the modes are picked together. 1 = choose one, or no modes.</summary>
         public int ChooseCount { get; set; } = 1;
 
+        /// <summary>"Choose two" / "Choose three": exactly that many modes (not "one or both", "one or more").</summary>
+        public bool ChooseExactly { get; set; }
+
+        /// <summary>
+        /// An optional blight ("As an additional cost to cast this spell, you may blight 1"): asked as it resolves; paid means
+        /// "kicked" for "If ~'s additional cost was paid, …". With <see cref="BlightOrPay"/>: blight it, or pay that mana instead.
+        /// </summary>
+        public int OptionalBlight { get; set; }
+        public string BlightOrPay { get; set; } = "";
+
+        /// <summary>"X can't be greater than …" (Soul Immolation: "the greatest toughness among creatures you control"); "" = no limit.</summary>
+        public string XMax { get; set; } = "";
+
+        /// <summary>Escalate's cost, paid for each mode beyond the first ("Tap an untapped creature you control", "{1}"); "" = none.</summary>
+        public string Escalate { get; set; } = "";
+
         /// <summary>Asks for X (in the cost or the effect).</summary>
-        public bool HasX => ManaCost.Contains("{X}") || LoyaltyX || LifeX || Effects.Any(e => e.N < 0 || e.What == "multi:-1");
+        public bool HasX => ManaCost.Contains("{X}") || LoyaltyX || LifeX || RemoveCount < 0 || Effects.Any(e => e.N < 0 || e.What == "multi:-1");
 
         /// <summary>Needs a permanent (or a player) picked.</summary>
         public bool NeedsTarget => Effects.Any(e => e.On is EffectOn.Target or EffectOn.AnyTarget);
@@ -277,6 +297,21 @@ namespace BreakersOfE.Playtest
             string typeWords = System.Text.RegularExpressions.Regex.Replace(kinds, @"\b(un)?tapped\b|\battacking\b|\bblocking\b|\b(non)?(white|blue|black|red|green|colorless|multicolored|monocolored)\b|\bor\b(?= creature)|\banother\b|\bother\b", " ", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             typeWords = System.Text.RegularExpressions.Regex.Replace(typeWords, @"\s+", " ").Trim();
             if (typeWords.Length > 0 && !Abilities.Fits(t, System.Text.RegularExpressions.Regex.Replace(typeWords, @"s\b", ""))) why.Add(typeWords);
+            // Colors ("target nonblack creature", Vendetta; "target red permanent"): from its mana cost (a token's from its colors).
+            foreach (System.Text.RegularExpressions.Match cm in System.Text.RegularExpressions.Regex.Matches(kinds, @"\b(non)?(white|blue|black|red|green|colorless|multicolored|monocolored)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            {
+                string cost = BreakersOfE.Models.CardFaces.Sides(t.Card.ManaCost ?? "") is { Length: > 0 } sides ? sides[Math.Min(t.BackUp ? 1 : 0, sides.Length - 1)] : "";
+                var letters = new HashSet<char>(System.Text.RegularExpressions.Regex.Matches(cost, @"\{([^}]+)\}").SelectMany(m => m.Groups[1].Value.ToUpperInvariant()).Where(ch => "WUBRG".Contains(ch)));
+                if (letters.Count == 0 && t.IsToken) foreach (var ch in (t.Card.ColorIdentity ?? "").ToUpperInvariant().Where(ch => "WUBRG".Contains(ch))) letters.Add(ch);
+                string word = cm.Groups[2].Value.ToLowerInvariant();
+                bool has = word switch
+                {
+                    "colorless" => letters.Count == 0, "multicolored" => letters.Count >= 2, "monocolored" => letters.Count == 1,
+                    _ => letters.Contains(word switch { "white" => 'W', "blue" => 'U', "black" => 'B', "red" => 'R', _ => 'G' }),
+                };
+                bool non = cm.Groups[1].Success;
+                if (has == non) why.Add(non ? $"non{word}" : word);
+            }
             int? Num2(string v) => Abilities.Number(v);
             var pm = System.Text.RegularExpressions.Regex.Match(rest, @"\bwith (power|toughness|mana value) (\w+) or (greater|less)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             if (pm.Success && Num2(pm.Groups[2].Value) is int lim && lim >= 0)
@@ -362,8 +397,13 @@ namespace BreakersOfE.Playtest
                 t = t.Replace(name, "~");
                 int comma = name.IndexOf(',');
                 if (comma > 0) t = Regex.Replace(t, $@"\b{Regex.Escape(name[..comma])}\b", "~");
+                // "Karlov of the Ghost Council" is "Karlov" in its own text, "Balthor the Defiled" is "Balthor".
+                var shortName = Regex.Match(name, @"^([A-Z][\w'-]{3,}) (?:of|the) ");
+                if (comma < 0 && shortName.Success) t = Regex.Replace(t, $@"\b{Regex.Escape(shortName.Groups[1].Value)}\b(?! (?:of|the) )", "~");
             }
-            return Regex.Replace(t, @"\bthis (creature|artifact|enchantment|land|permanent|Equipment|Vehicle|planeswalker|card|token|Aura|spell|Class|Saga)\b", "~", I);
+            t = Regex.Replace(t, @"\bthis (creature|artifact|enchantment|land|permanent|Equipment|Vehicle|planeswalker|card|token|Aura|spell|Class|Saga)\b", "~", I);
+            // "If ~'s additional cost was paid, …" (an optional blight, Burning Curiosity) reads like a kicker.
+            return Regex.Replace(t, @"\bIf ~'s additional cost was paid\b", "If ~ was kicked", I);
         }
 
         /// <summary>The abilities of one face's rules text.</summary>
@@ -492,6 +532,8 @@ namespace BreakersOfE.Playtest
 
         private static void ReadCosts(string cost, Ability a)
         {
+            // "Sacrifice an artifact, creature, or land" (Greater Gargadon): one cost, not three.
+            cost = Regex.Replace(cost, @"\b(\w+), (\w+), (?:or|and) (\w+)\b", "$1 or $2 or $3");
             foreach (var part0 in Regex.Split(cost, @",\s*"))
             {
                 string part = part0.Trim();
@@ -515,7 +557,8 @@ namespace BreakersOfE.Playtest
                 else if (Regex.IsMatch(part, @"^Exile ~ from your hand$", I)) { a.ExileSelf = true; a.From = Zone.Hand; }
                 else if (Regex.IsMatch(part, @"^Pay X life$", I)) a.LifeX = true;
                 else if ((g = Regex.Match(part, $@"^Blight {Num}$", I)).Success)
-                    a.Choices.Add(new CostChoice(ChoiceKind.PutCounter, 1, "creature", Text: part, Counter: "-1/-1", Amount: Math.Max(1, Number(g.Groups[1].Value) ?? 1)));
+                    a.Choices.Add(new CostChoice(ChoiceKind.PutCounter, 1, "creature", Text: part, Counter: "-1/-1",
+                                                 Amount: Number(g.Groups[1].Value) is -1 ? -1 : Math.Max(1, Number(g.Groups[1].Value) ?? 1)));   // -1: X
                 else if (Regex.IsMatch(part, @"^Exile ~$", I)) a.ExileSelf = true;
                 else if (Regex.IsMatch(part, @"^Return ~ to its owner's hand$", I)) a.ReturnSelfToHand = true;
                 else if ((g = Regex.Match(part, @"^Pay (\d+) life$", I)).Success) a.Life += int.Parse(g.Groups[1].Value);
@@ -532,6 +575,10 @@ namespace BreakersOfE.Playtest
                     a.Choices.Add(new CostChoice(ChoiceKind.RemoveCounter, Count(g.Groups[1]), Filter(g.Groups[3].Value), Text: part, Counter: g.Groups[2].Value.Trim()));
                 else if ((g = Regex.Match(part, @"^Remove (a|an|one|\d+|two|three) counters? from ~$", I)).Success) { a.RemoveCount = Number(g.Groups[1].Value) ?? 1; a.RemoveKind = "*"; }
                 else if ((g = Regex.Match(part, @"^Remove all (\S+) counters from ~$", I)).Success) { a.RemoveCount = 999; a.RemoveKind = g.Groups[1].Value; }
+                // "You may blight 1" (paid or not: "If ~'s additional cost was paid"), "Blight 2 or pay {1}" (one or the other): asked as it's cast.
+                else if ((g = Regex.Match(part, $@"^you may blight {Num}$", I)).Success) a.OptionalBlight = Number(g.Groups[1].Value) ?? 1;
+                else if ((g = Regex.Match(part, $@"^Blight {Num} or pay ((?:\{{[^}}]+\}})+)$", I)).Success) { a.OptionalBlight = Number(g.Groups[1].Value) ?? 1; a.BlightOrPay = g.Groups[2].Value; }
+                else if ((g = Regex.Match(part, @"^Remove (?:one or more|any number of|X) (\S+) counters from ~$", I)).Success) { a.RemoveCount = -1; a.RemoveKind = g.Groups[1].Value; }   // how many: X
                 else if ((g = Regex.Match(part, $@"^Remove {Num} (\S+ )?counters? from (?:a|an|another) (.+?) you control$", I)).Success)
                     a.Choices.Add(new CostChoice(ChoiceKind.RemoveCounter, Count(g.Groups[1]), Filter(g.Groups[3].Value), Text: part, Counter: g.Groups[2].Value.Trim()));
                 else if ((g = Regex.Match(part, $@"^Put {Num} (\S+) counters? on (?:a|an|another) (.+?) you control$", I)).Success)
@@ -624,6 +671,14 @@ namespace BreakersOfE.Playtest
                     string p = part.Trim();
                     if (p.Length == 0) continue;
                     // "~ deals 2 damage to any target and 3 damage to you" (Orcish Cannonade).
+                    // "~ deals X damage to any target and you gain X life" (Zenith Flare): two sentences.
+                    var andGain = Regex.Match(p, @"^(~ deals \w+ damage to .+?) and you gain (\w+) life(, where X is .+)?$", I);
+                    if (andGain.Success)
+                    {
+                        yield return andGain.Groups[1].Value + andGain.Groups[3].Value;
+                        yield return $"You gain {andGain.Groups[2].Value} life";
+                        continue;
+                    }
                     var hurt = Regex.Match(p, @"^(~ deals \w+ damage to .+?) and (\w+) damage to you$", I);
                     if (hurt.Success)
                     {
@@ -921,6 +976,25 @@ namespace BreakersOfE.Playtest
                     prev = theirs;
                     continue;
                 }
+                // "It deals that much damage to target creature" after "Remove all charge counters" / "one or more +1/+1 counters" (Relic Amulet, Arcee).
+                var thatMuch = Regex.Match(s, @"^(?:~|It) deals that much damage to (any target|target [^,.]+)$", I);
+                if (thatMuch.Success && a.RemoveCount != 0)
+                {
+                    var much = new Effect(EffectKind.Damage, thatMuch.Groups[1].Value.StartsWith("any", StringComparison.OrdinalIgnoreCase) ? EffectOn.AnyTarget : EffectOn.Target,
+                                          What: "removed", Text: s);
+                    a.Effects.Add(much);
+                    prev = much;
+                    continue;
+                }
+                // "Put those land cards onto the battlefield tapped and the rest on the bottom … in a random order" (Open the Way): with the reveal.
+                if (prev?.Kind == EffectKind.RevealLands &&
+                    Regex.IsMatch(s, @"^Put those land cards onto the battlefield( tapped)? and the rest on the bottom of your library in a random order$", I))
+                {
+                    var lands = prev with { What = s.Contains("tapped", StringComparison.OrdinalIgnoreCase) ? "tapped" : "", Text = prev.Text + ". " + s };
+                    a.Effects[^1] = lands;
+                    prev = lands;
+                    continue;
+                }
                 // Kicker: "If ~ was kicked, draw a card" (done only when it was), and "… instead" (Roil Eruption's 5 damage
                 // instead of 3, Eject the Warp Core's -6/-6): the sentence before when it wasn't, this one when it was.
                 var kick = Regex.Match(s, @"^If ~ was kicked, (.+?)( instead)?$", I);
@@ -942,6 +1016,8 @@ namespace BreakersOfE.Playtest
                                  prev.Kind is EffectKind.Discard or EffectKind.Draw or EffectKind.Mill or EffectKind.GainLife or EffectKind.LoseLife or EffectKind.Opponents)
                             alt = prev with { N = Number(km.Groups[1].Value) ?? prev.N };
                         else if ((km = Regex.Match(body, $@"^create {Num} (?:of those tokens|tokens? instead)", I)).Success && prev.Kind is EffectKind.Token or EffectKind.CopyToken)
+                            alt = prev with { N = Number(km.Groups[1].Value) ?? prev.N };
+                        else if ((km = Regex.Match(body, $@"^exile the top {Num} cards", I)).Success && prev.Kind == EffectKind.ExileTop)
                             alt = prev with { N = Number(km.Groups[1].Value) ?? prev.N };
                         if (alt != null)
                         {
@@ -1043,6 +1119,9 @@ namespace BreakersOfE.Playtest
                 prev = e;
             }
             if (open.Length > 0) a.Effects.Add(IsNote(open) ? new Effect(EffectKind.Note, Text: open) : new Effect(EffectKind.Reminder, Text: open));       // a quote never closed
+            // "Target creature you control deals damage equal to its power to any target" (Blood): that creature is picked like a cost.
+            if (a.Effects.Any(x => x.What == "chosen power") && !a.Choices.Any(ch => ch.Kind == ChoiceKind.Choose))
+                a.Choices.Add(new CostChoice(ChoiceKind.Choose, 1, "creature", Text: "the creature you control that deals the damage"));
         }
 
         private static readonly string Target = @"(~|target [^,.]+?|any target|each creature you control|each opponent|you|target player|target opponent|up to \w+ targets? [^,.]+?|enchanted creature|equipped creature)";
@@ -1093,9 +1172,17 @@ namespace BreakersOfE.Playtest
                 var inner = ReadEffect(char.ToUpperInvariant(rest[0]) + rest[1..]);
                 if (inner.Kind is not (EffectKind.Reminder or EffectKind.Note)) return inner with { Cond = "sacrificed:" + ifSac.Groups[1].Value, Text = s };
             }
+            // "If you put two or more +1/+1 counters on creatures this way, draw a card" (Guinan, Ancient Advisor): counted as it's done.
+            var ifPut = Regex.Match(s, $@"^If you put {Num} or more (\S+) counters on (?:creatures|permanents) this way, (.+)$", I);
+            if (ifPut.Success)
+            {
+                string rest = ifPut.Groups[3].Value;
+                var inner = ReadEffect(char.ToUpperInvariant(rest[0]) + rest[1..]);
+                if (inner.Kind is not (EffectKind.Reminder or EffectKind.Note)) return inner with { Cond = "countersput:" + (Number(ifPut.Groups[1].Value) ?? 1), Text = s };
+            }
             // "Until end of turn, target creature gains trample and gets +3/+3" (word order turned around).
-            var untilFirst = Regex.Match(s, @"^Until end of turn, (target creature|~) gains ([a-z ,]+?) and gets ([+\-−]\w+/[+\-−]\w+)$", I);
-            if (untilFirst.Success) return ReadEffect($"{untilFirst.Groups[1].Value} gets {untilFirst.Groups[3].Value} and gains {untilFirst.Groups[2].Value} until end of turn") with { Text = s };
+            var untilFirst = Regex.Match(s, @"^Until end of turn, (target creature|~) gains ([a-z ,]+?) and gets ([+\-−]\w+/[+\-−]\w+)(, where X is .+)?$", I);
+            if (untilFirst.Success) return ReadEffect($"{untilFirst.Groups[1].Value} gets {untilFirst.Groups[3].Value} and gains {untilFirst.Groups[2].Value} until end of turn{untilFirst.Groups[4].Value}") with { Text = s };
             // "You gain life equal to the number of Cats you control": one for each.
             var lifeCount = Regex.Match(s, @"^You gain life equal to the number of (.+)$", I);
             if (lifeCount.Success) return new(EffectKind.GainLife, EffectOn.You, 1, Text: s, Per: lifeCount.Groups[1].Value);
@@ -1202,6 +1289,49 @@ namespace BreakersOfE.Playtest
             if (Regex.IsMatch(s, @"^Exile the top card of your library", I)) return new(EffectKind.ExileTop, EffectOn.You, 1, Text: s);
             if (Regex.IsMatch(s, @"^Search your library for", I)) return new(EffectKind.Search, EffectOn.You, Text: s);
             if (Regex.IsMatch(s, @"^Investigate$", I)) return new(EffectKind.Token, EffectOn.You, 1, Token: new TokenSpec("", "", "", "Clue", false, ""), Text: s);
+            // "Double the number of each kind of counter on target creature" (Ferrafor).
+            if ((m = Regex.Match(s, @"^Double the number of each kind of counter on (~|target [^,.]+)$", I)).Success)
+                return new(EffectKind.Counters, OnOf(m.Groups[1].Value), What: "double", Text: s);
+            // "Double the number of +1/+1 counters on each creature you control" (Bristly Bill).
+            if ((m = Regex.Match(s, @"^Double the number of (\S+) counters on (each creature you control|~|target [^,.]+)$", I)).Success)
+                return new(EffectKind.Counters, m.Groups[2].Value.StartsWith("each", StringComparison.OrdinalIgnoreCase) ? EffectOn.EachYours : OnOf(m.Groups[2].Value),
+                           What: "double:" + m.Groups[1].Value, Text: s);
+            // "Support N": a +1/+1 counter on each of up to N (other) target creatures, picked in a window.
+            if ((m = Regex.Match(s, $@"^Support {Num}$", I)).Success)
+                return new(EffectKind.Counters, EffectOn.Target, 1, What: $"multi:{Number(m.Groups[1].Value) ?? 1}|+1/+1",
+                           Text: $"Put a +1/+1 counter on each of up to {m.Groups[1].Value} target creatures");
+            // "Target creature you control deals damage equal to its power to any target" (Blood): the creature is chosen as it's cast.
+            if (Regex.IsMatch(s, @"^Target creature you control deals damage equal to its power to any target$", I))
+                return new(EffectKind.Damage, EffectOn.AnyTarget, What: "chosen power", Text: s);
+            // "Destroy each nonland permanent with mana value equal to the number of charge counters on ~" (Ratchet Bomb).
+            if ((m = Regex.Match(s, @"^Destroy each (.+?) with mana value equal to the number of (\S+) counters on ~$", I)).Success)
+                return new(EffectKind.DestroyByCounters, EffectOn.None, What: $"{FilterFor(m.Groups[1].Value)}|{m.Groups[2].Value}", Text: s);
+            // Animating one: "Until end of turn, target land becomes a 3/3 creature that's still a land" (Lifespark Spellbomb),
+            // "… target noncreature artifact you control becomes a 4/4 artifact creature" (Tough Cookie),
+            // "Target noncreature artifact becomes an artifact creature with power and toughness each equal to its mana value until end of turn" (Karn's Touch).
+            if ((m = Regex.Match(s, @"^(?:Until end of turn, )?(target [^,.]+?) becomes an? (\d+)/(\d+) ([\w ]*?)creature(?: that's still an? \w+)?( until end of turn)?$", I)).Success)
+                return new(EffectKind.Animate, EffectOn.Target, What: $"1|{m.Groups[2].Value}/{m.Groups[3].Value}|{m.Groups[4].Value.Replace("artifact", "").Trim()}|{(s.StartsWith("Until end of turn", StringComparison.OrdinalIgnoreCase) || m.Groups[5].Success ? "eot" : "forever")}", Text: s);
+            if ((m = Regex.Match(s, @"^(?:Until end of turn, )?(target [^,.]+?) becomes an? ([\w ]*?)creature with power and toughness each equal to its mana value( until end of turn)?$", I)).Success)
+                return new(EffectKind.Animate, EffectOn.Target, What: $"1|mv/mv|{m.Groups[2].Value.Replace("artifact", "").Trim()}|{(s.StartsWith("Until end of turn", StringComparison.OrdinalIgnoreCase) || m.Groups[3].Success ? "eot" : "forever")}", Text: s);
+            // Life from what was just sacrificed, picked or shown: "You gain life equal to that creature's toughness" (Consuming Vapors),
+            // "You gain life equal to its power" (Consume), "You lose life equal to that card's mana value" (Reanimate).
+            if ((m = Regex.Match(s, @"^You (gain|lose) life equal to (?:that creature's|that card's|its) (power|toughness|mana value)$", I)).Success)
+                return new(m.Groups[1].Value.Equals("gain", StringComparison.OrdinalIgnoreCase) ? EffectKind.GainLife : EffectKind.LoseLife, EffectOn.You,
+                           What: "that:" + m.Groups[2].Value.ToLowerInvariant(), Text: s);
+            // "Return ~ and another target creature to their owners' hands" (Coastal Wizard).
+            if (Regex.IsMatch(s, @"^Return ~ and another target creature to their owners' hands$", I))
+                return new(EffectKind.ToHand, EffectOn.Target, What: "and self", Text: s);
+            // "Create a token that's a copy of it(, except it's a 4/4 black Zombie)": the card just picked or exiled (The Scarab God).
+            if ((m = Regex.Match(s, @"^Create a token that's a copy of (?:it|that card)(?:, except it's an? (\d+)/(\d+) ([\w ]+?))?$", I)).Success)
+                return new(EffectKind.CopyToken, EffectOn.None, What: m.Groups[1].Success ? $"picked|{m.Groups[1].Value}/{m.Groups[2].Value}|{m.Groups[3].Value}" : "picked", Text: s);
+            // "Reveal cards from the top of your library until you reveal X land cards" (Open the Way): with the next sentence.
+            if ((m = Regex.Match(s, $@"^Reveal cards from the top of your library until you reveal {Num} land cards$", I)).Success)
+                return new(EffectKind.RevealLands, EffectOn.You, Number(m.Groups[1].Value) ?? 1, Text: s);
+            // "Create a Monster Role token attached to ~" (Faunsbane Troll), "… attached to target creature you control": made already on it.
+            var role = Regex.Match(s, @"^Create an? ([A-Z][\w'-]+(?: [A-Z][\w'-]+)?) Role token attached to (~|it|(?:up to one )?target creature(?: you control)?)$", I);
+            if (role.Success)
+                return new(EffectKind.Token, role.Groups[2].Value.Contains("target", StringComparison.OrdinalIgnoreCase) ? EffectOn.Target : EffectOn.Self, 1,
+                           What: "attach", Token: new TokenSpec("", "", "", role.Groups[1].Value + " Role", false, ""), Text: s);
             if ((m = Regex.Match(Regex.Replace(s, @" (tokens?) named [^,]+?(?= with |$)", " $1", I), $@"^Create {Num} (.+?) tokens?(?: with (.+))?$", I)).Success && ReadToken(m.Groups[2].Value, m.Groups[3].Value) is { } spec)
                 return new(EffectKind.Token, EffectOn.You, N(1), Token: spec, Text: s);
             if ((m = Regex.Match(s, $@"^~ deals {Num} damage to each creature and each player$", I)).Success)
@@ -1772,11 +1902,25 @@ namespace BreakersOfE.Playtest
             string modeHead = "";
             bool chooseOne = false;
             int chooseCount = 1;
+            bool exactly = false;
+            string escalate = "";
+            string xMax = "";
             foreach (var line in lines)
             {
                 if (line.StartsWith("•")) { modes.Add(line.TrimStart('•', ' ')); continue; }
+                var esc = Regex.Match(line, @"^Escalate(?:—|\s+)(.+?)\.?$", I);
+                if (esc.Success) { escalate = esc.Groups[1].Value.Trim(); continue; }
                 var add = Regex.Match(line, @"^As an additional cost to cast (?:this spell|~), (.+?)\.$", I);
-                if (add.Success) { extraCost = add.Groups[1].Value; continue; }
+                if (add.Success)
+                {
+                    extraCost = add.Groups[1].Value;
+                    // "blight X. X can't be greater than the greatest toughness among creatures you control" (Soul Immolation): X's limit apart.
+                    var capIn = Regex.Match(extraCost, @"^(.+?)\.\s*X can't be greater than (.+)$", I);
+                    if (capIn.Success) { extraCost = capIn.Groups[1].Value; xMax = capIn.Groups[2].Value.Trim().TrimEnd('.'); }
+                    continue;
+                }
+                var capLine = Regex.Match(line, @"^X can't be greater than (.+?)\.?$", I);
+                if (capLine.Success) { xMax = capLine.Groups[1].Value.Trim(); continue; }
                 if (SpellLineSkip.IsMatch(line)) continue;
                 if (Keywords.Printed(line).Count > 0 && !line.Contains(':')) continue;               // "Flash", "Flying" (a keyword line)
                 var choose = Regex.Match(line, @"^(.*?)Choose (one or more|one or both|any number|one|two|three)(?: —|\.)?\s*(.*)$", I);
@@ -1785,13 +1929,14 @@ namespace BreakersOfE.Playtest
                     modeHead = choose.Groups[1].Value.Trim();
                     chooseOne = choose.Groups[2].Value.Equals("one", StringComparison.OrdinalIgnoreCase);
                     chooseCount = choose.Groups[2].Value.ToLowerInvariant() switch { "one" => 1, "two" or "one or both" => 2, "three" => 3, _ => 99 };
+                    exactly = choose.Groups[2].Value.ToLowerInvariant() is "two" or "three";
                     continue;
                 }
                 body.Add(line);
             }
             Ability Make(string text, string? label = null)
             {
-                var a = new Ability { Kind = AbilityKind.Spell, From = Zone.Stack, Text = label ?? text, CostText = "", EffectText = text };
+                var a = new Ability { Kind = AbilityKind.Spell, From = Zone.Stack, Text = label ?? text, CostText = "", EffectText = text, XMax = xMax };
                 if (extraCost.Length > 0)
                     ReadCosts(char.ToUpperInvariant(extraCost[0]) + extraCost[1..], a);
                 ReadEffects(text, a);
@@ -1805,6 +1950,8 @@ namespace BreakersOfE.Playtest
                 {
                     var mode = Make(((modeHead.Length > 0 ? modeHead + " " : "") + m).Trim());
                     mode.ChooseCount = chooseCount;
+                    mode.ChooseExactly = exactly;
+                    mode.Escalate = escalate;
                     result.Add(mode);
                 }
             else if (main.Length > 0 && Regex.Match(main, @"^Choose (\w+) or (\w+)\. (.*\ba card of the chosen kind\b.*)$", I) is { Success: true } kind)
