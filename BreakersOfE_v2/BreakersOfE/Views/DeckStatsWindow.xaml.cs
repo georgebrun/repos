@@ -751,72 +751,72 @@ namespace BreakersOfE.Views
                 .OrderBy(c => c.Name).ToList();
 
             int gc = gameChangers.Count;
+            var fastMana = gameChangers.Where(c => DeckBuilder.Brackets.IsFastMana(c.Name)).ToList();
             var checks = new List<CheckResult>();
 
-            // Game Changers
+            // Game Changers (Brackets of December 14, 2026: 3 allows up to 3 with no fast mana; 4 up to 6, at most 3 fast mana).
+            int gcMin = gc == 0 ? 1 : gc > 6 || fastMana.Count > 3 ? 5 : gc > 3 || fastMana.Count > 0 ? 4 : 3;
             checks.Add(gc == 0
                 ? new CheckResult { Title = "Game Changers", IsOk = true, Status = "None",
                                     Summary = "No Game Changers — fits Brackets 1–2." }
-                : new CheckResult { Title = "Game Changers", Status = gc <= 3 ? "Bracket 3+" : "Bracket 4+",
-                                    Level = gc <= 3 ? "banned" : "not_legal",
-                                    Summary = gc <= 3
-                                        ? $"{gc} Game Changer(s) — Bracket 3 allows up to 3."
-                                        : $"{gc} Game Changers — more than 3 means Bracket 4 or higher.",
-                                    Details = gameChangers.Select(Line).ToList() });
+                : new CheckResult { Title = "Game Changers", Status = $"Bracket {gcMin}+",
+                                    Level = gcMin == 3 ? "banned" : "not_legal",
+                                    Summary = gcMin switch
+                                    {
+                                        3 => $"{gc} Game Changer(s), no fast mana — Bracket 3 (Clash) allows up to 3.",
+                                        4 => fastMana.Count > 0
+                                            ? $"{gc} Game Changer(s), {fastMana.Count} of them Permanent Fast Mana — Clash allows no fast mana, so Bracket 4 (High-Power): up to 6, at most 3 fast mana."
+                                            : $"{gc} Game Changers — more than 3 means Bracket 4 (High-Power), which allows up to 6.",
+                                        _ => $"{gc} Game Changers, {fastMana.Count} fast mana — over High-Power's 6 (or 3 fast mana), so Bracket 5 (Unlimited).",
+                                    },
+                                    Details = gameChangers.Select(c => Line(c) + (DeckBuilder.Brackets.IsFastMana(c.Name) ? " — fast mana" : "")).ToList() });
 
             // Mass land denial (possible)
             checks.Add(landDenial.Count == 0
                 ? new CheckResult { Title = "Mass land denial", IsOk = true, Status = "None",
                                     Summary = "No cards that look like mass land denial." }
                 : new CheckResult { Title = "Mass land denial", Status = "Check", Level = "banned",
-                                    Summary = $"{landDenial.Count} card(s) might be mass land denial (Bracket 4+ if they are). Check them:",
+                                    Summary = $"{landDenial.Count} card(s) might be mass land denial (Bracket 5 only, if they are). Check them:",
                                     Details = landDenial.Select(Line).ToList() });
 
-            // Extra turns
+            // Extra turns (about one per deck in Brackets 1–3; no chaining)
             checks.Add(extraTurns.Count == 0
                 ? new CheckResult { Title = "Extra turns", IsOk = true, Status = "None",
                                     Summary = "No extra-turn cards." }
-                : new CheckResult { Title = "Extra turns", Status = extraTurns.Count <= 2 ? "OK" : "Bracket 3+",
-                                    IsOk = extraTurns.Count <= 2, Level = extraTurns.Count <= 2 ? "legal" : "banned",
-                                    Summary = extraTurns.Count <= 2
-                                        ? $"{extraTurns.Count} extra-turn card(s) — a couple is fine in Bracket 2 as long as they don't chain."
-                                        : $"{extraTurns.Count} extra-turn cards — enough to chain; Bracket 3 or higher.",
+                : new CheckResult { Title = "Extra turns", Status = extraTurns.Count == 1 ? "OK" : extraTurns.Count == 2 ? "Check" : "Bracket 4+",
+                                    IsOk = extraTurns.Count == 1, Level = extraTurns.Count == 1 ? "legal" : "banned",
+                                    Summary = extraTurns.Count switch
+                                    {
+                                        1 => "1 extra-turn card — fine in any bracket, as long as it doesn't chain.",
+                                        2 => "2 extra-turn cards — Brackets 1–3 allow about one and no chaining. If they can chain, it's Bracket 4.",
+                                        _ => $"{extraTurns.Count} extra-turn cards — enough to chain; Bracket 4 (High-Power) or higher.",
+                                    },
                                     Details = extraTurns.Select(Line).ToList() });
 
             // Two-card combos (Commander Spellbook): infinite or game-winning pairs.
             var twoCard = _completeCombos.Where(c => c.Cards.Count == 2 && Services.DeckDataService.IsInfiniteOrWin(c)).ToList();
             if (!Services.DeckDataService.HasCombos)
                 checks.Add(new CheckResult { Title = "Two-card combos", Status = "Not checked", Level = "",
-                                             Summary = "Combos aren't downloaded yet — run Update Database. Brackets 1–2 allow no two-card infinite combos; Bracket 3 only late in the game." });
+                                             Summary = "Combos aren't downloaded yet — run Update Database. Brackets 1–3 allow no two-card combos." });
             else if (twoCard.Count == 0)
                 checks.Add(new CheckResult { Title = "Two-card combos", IsOk = true, Status = "None",
                                              Summary = "No two-card infinite or game-winning combos found." });
             else
-                checks.Add(new CheckResult { Title = "Two-card combos", Status = "Bracket 3+", Level = "banned",
-                                             Summary = $"{twoCard.Count} two-card combo(s). Brackets 1–2 don't allow them; Bracket 3 only if they can't come together early in the game — early ones mean Bracket 4.",
+                checks.Add(new CheckResult { Title = "Two-card combos", Status = "Bracket 4+", Level = "not_legal",
+                                             Summary = $"{twoCard.Count} two-card combo(s). Brackets 1–3 don't allow them, so Bracket 4 (High-Power) or higher.",
                                              Details = twoCard.Select(c => $"{string.Join(" + ", c.Cards)} — {string.Join("; ", c.Results)}").ToList() });
 
             BracketChecks.ItemsSource = checks;
 
             // Minimum bracket the cards allow.
-            int min = 1;
-            var reasons = new List<string>();
-            if (gc > 3) { min = 4; reasons.Add($"{gc} Game Changers"); }
-            else if (gc > 0) { min = 3; reasons.Add($"{gc} Game Changer{(gc == 1 ? "" : "s")}"); }
-            if (extraTurns.Count > 2 && min < 3) { min = 3; reasons.Add($"{extraTurns.Count} extra-turn cards"); }
-            if (twoCard.Count > 0 && min < 3) { min = 3; reasons.Add($"{twoCard.Count} two-card combo{(twoCard.Count == 1 ? "" : "s")}"); }
-
-            BracketHeadline.Text = min switch
-            {
-                1 => "Bracket 1–2 (Exhibition / Core)",
-                3 => "At least Bracket 3 (Upgraded)",
-                _ => "At least Bracket 4 (Optimized / cEDH)",
-            };
+            var (min, reasons) = DeckBuilder.Brackets.Lowest(gameChangers.Select(c => c.Name), extraTurns.Count, twoCard.Count);
+            BracketHeadline.Text = DeckBuilder.Brackets.Headline(min);
             string reasonText = reasons.Count == 0
                 ? "Nothing in the cards pushes it higher. Whether it's 1 or 2 depends on how the deck is built to play."
                 : $"Because of: {string.Join(", ", reasons)}.";
-            if (landDenial.Count > 0)
-                reasonText += $" If the {landDenial.Count} possible land-denial card(s) really are mass land denial, it's Bracket 4 or higher.";
+            if (landDenial.Count > 0 && min < 5)
+                reasonText += $" If the {landDenial.Count} possible land-denial card(s) really are mass land denial, it's Bracket 5 (Unlimited).";
+            reasonText += $" (Brackets as of {DeckBuilder.Brackets.RulesDate}.)";
             if (gameChangers.Count == 0 && !_main.Any(c => c.IsGameChanger) && GameChangerDataMissing())
                 reasonText += " (No Game Changer data found — run Update Database so the pool has Scryfall's Game Changer flags.)";
             BracketReason.Text = reasonText;

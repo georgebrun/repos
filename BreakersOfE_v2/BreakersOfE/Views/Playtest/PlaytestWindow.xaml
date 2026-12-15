@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
         xmlns:ctl="clr-namespace:BreakersOfE.Views.Controls"
-        Title="Playtest"
+        Title="Playtest (work in progress)"
         Width="1440" Height="900"
         MinWidth="1000" MinHeight="640"
         WindowStartupLocation="CenterScreen"
@@ -39,10 +39,22 @@
             <RowDefinition x:Name="LogRowDef" Height="40" MinHeight="36"/>
         </Grid.RowDefinitions>
 
-        <ui:TitleBar x:Name="WindowTitleBar" Title="Playtest" Grid.Row="0"/>
+        <ui:TitleBar x:Name="WindowTitleBar" Title="Playtest (work in progress)" Grid.Row="0"/>
 
         <!-- ═══ Toolbar ═══ -->
         <DockPanel Grid.Row="1" Margin="10,0,10,6" LastChildFill="False">
+            <!-- Work in progress: not every card is automated yet (✕ hides it until the table is opened again) -->
+            <Border x:Name="PreviewNotice" DockPanel.Dock="Top" Margin="0,0,0,6" Padding="10,5" CornerRadius="6"
+                    Background="#33D9A21B" BorderBrush="#FFD9A21B" BorderThickness="1">
+                <DockPanel LastChildFill="True">
+                    <Button DockPanel.Dock="Right" Content="✕" Padding="8,1" Margin="10,0,0,0" VerticalAlignment="Center"
+                            Click="PreviewNotice_Close" ToolTip="Hide this note until the table is opened again"/>
+                    <TextBlock TextWrapping="Wrap" VerticalAlignment="Center">
+                        <Run Text="⚠ Work in progress." FontWeight="SemiBold"/>
+                        <Run Text="The playtest table is still being built and not every card works yet: some abilities are only reminders, and some cards' effects aren't done for you. Do anything it misses by hand from the card's menu, and Undo (Ctrl+Z) takes back any move."/>
+                    </TextBlock>
+                </DockPanel>
+            </Border>
             <!-- The steps of the turn: click one to go to it (P: the next step) -->
             <DockPanel DockPanel.Dock="Bottom" Margin="0,6,0,0" LastChildFill="False">
                 <StackPanel x:Name="PhaseBar" DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center"/>

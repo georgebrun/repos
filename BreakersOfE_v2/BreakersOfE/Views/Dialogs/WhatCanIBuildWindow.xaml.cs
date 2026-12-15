@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -43,6 +44,7 @@ namespace BreakersOfE.Views.Dialogs
                 LandsColumn.Header = "Dual lands";
                 NotesColumn.Header = "Playsets · tribe";
                 NotesColumn.Width = new System.Windows.Controls.DataGridLength(260);
+                PicturePanel.Visibility = Visibility.Collapsed;
             }
             KeyDown += (_, e) => { if (e.Key == Key.F1) HelpWindow.Open("build"); };
             Loaded += async (_, _) => await LoadAsync();
@@ -91,8 +93,54 @@ namespace BreakersOfE.Views.Dialogs
 
         private void Stop_Click(object sender, RoutedEventArgs e) => _cts?.Cancel();
 
-        private void IdeasGrid_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e) =>
+        private int _picVersion;
+
+        private void IdeasGrid_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+        {
             BtnUse.IsEnabled = IdeasGrid.SelectedItem is BuildIdea;
+            _ = ShowPicturesAsync(IdeasGrid.SelectedItem as BuildIdea);
+        }
+
+        /// <summary>The commander's picture (and the partner's), your own copy's printing when you have one.</summary>
+        private async Task ShowPicturesAsync(BuildIdea? idea)
+        {
+            int v = ++_picVersion;
+            if (idea == null || idea.IsConstructed)
+            {
+                CommanderPic.Source = PartnerPic.Source = null;
+                PartnerPic.Visibility = Visibility.Collapsed;
+                PicName.Text = "";
+                return;
+            }
+            PicName.Text = idea.Name;
+            PartnerPic.Visibility = idea.Partner == null ? Visibility.Collapsed : Visibility.Visible;
+            await ShowOneAsync(CommanderPic, idea.Commander.Name, v);
+            if (idea.Partner != null) await ShowOneAsync(PartnerPic, idea.Partner.Name, v);
+        }
+
+        private async Task ShowOneAsync(System.Windows.Controls.Image target, string name, int v)
+        {
+            target.Tag = name;
+            var pic = await Task.Run(() => DeckBuildService.PictureOf(name));
+            if (v != _picVersion) return;
+            await CardPictures.ShowAsync(target, pic?.ScryfallId, pic?.Url, null, () => v == _picVersion);
+        }
+
+        /// <summary>Double-click a commander's picture: the larger card window.</summary>
+        private void CommanderPic_MouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ClickCount < 2 || (sender as FrameworkElement)?.Tag is not string name) return;
+            var names = new List<string>();
+            if (IdeasGrid.SelectedItem is BuildIdea { IsConstructed: false } idea)
+            {
+                names.Add(idea.Commander.Name);
+                if (idea.Partner != null) names.Add(idea.Partner.Name);
+            }
+            if (!names.Contains(name)) names.Insert(0, name);
+            _popup.Open(this, names, names.IndexOf(name));
+        }
+
+        private readonly CardPopup _popup = new();
 
         private void IdeasGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
         {

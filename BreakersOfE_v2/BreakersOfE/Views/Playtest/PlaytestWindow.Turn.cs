@@ -117,7 +117,9 @@ namespace BreakersOfE.Views.Playtest
             foreach (var (id, verb, source) in due)
             {
                 if (_game.FindAny(id) is not { } c || _game.Seats[c.Seat].ZoneOf(c) != Zone.Battlefield) continue;
-                string Verb = verb == "exile" ? "Exile" : "Sacrifice";
+                string Verb = verb == "exile" ? "Exile" : verb == "destroy" ? "Destroy" : "Sacrifice";
+                if (verb == "destroy" && Keywords.For(c, _game.Seats[c.Seat], _game.Seats, _game.ActiveSeat).Any(k => k.StartsWith("Indestructible")))
+                { _game.Note($"End step: {source} would destroy {c.ShownName}, but it's indestructible."); continue; }
                 // Not optional: the card says to (Undo takes it back if you must).
                 MessageBox.Show(this, $"End step: {source} says to {verb} {c.ShownName} now.\n\nOK: {verb} it.",
                                 $"End step — {Verb} {c.ShownName}", MessageBoxButton.OK, MessageBoxImage.Information);

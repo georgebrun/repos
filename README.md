@@ -5,7 +5,7 @@
 <h1 align="center">Breakers of E</h1>
 
 <p align="center">
-  A Magic: The Gathering collection manager and deck builder for Windows.<br>
+  A Magic: The Gathering collection manager, deck builder and playtest table for Windows.<br>
   <a href="https://github.com/georgebrun/repos/releases/latest"><b>Download the latest version</b></a>
 </p>
 
@@ -71,11 +71,11 @@ Breakers of E (BoE) keeps track of every Magic card that exists, the cards you o
 - **Edit → Decks → Build** drafts a deck from the cards you own, and every card says why it's in
 - **Commander** (partners and Backgrounds included) or **60-card** for the format you pick: Standard, Pioneer, Modern, Legacy, Vintage, Pauper and more
 - Only your free copies, or your collection plus cards to get within a spend limit, with an optional cap on the deck's value
-- Aims for the **Commander Bracket** you pick: Game Changers, two-card combos, land denial and extra turns
+- Aims for the **Commander Bracket** you pick, by the brackets of December 14, 2026 (Exhibition, Battlecruiser, Clash, High-Power, Unlimited): Game Changers and the Permanent Fast Mana ones, two-card combos, land denial and extra turns
 - A **guide** (lands, ramp, card draw, removal, board wipes …) you can change or switch off; 60-card decks get a **mana curve**, **key cards** and **plan words**
 - Uses **EDHREC** for the commander, **Scryfall's card tags** for what cards do, and **Commander Spellbook** for combos
 - **Guided Build**: pick the cards for each job yourself from the best options
-- **What can I build?** ranks your commanders, partner pairs or color combinations by how much of a deck you already own
+- **What can I build?** ranks your commanders, partner pairs or color combinations by how much of a deck you already own, with the commander's picture
 - Lock or exclude cards and build again; test hands before you commit
 - **Accept** makes the deck: your free copies claimed, the rest on the Want List for it, **swap options** in the sideboard, its tokens offered
 - **Rule 0 sheet** to share with your playgroup
@@ -94,7 +94,7 @@ Breakers of E (BoE) keeps track of every Magic card that exists, the cards you o
 - A live rules check: deck size, copy limits, sideboard, color identity, legality, and partner / Background / Oathbreaker pairing. It warns, it never blocks
 - Build from the whole card pool or from the cards you own; the copies a deck uses are claimed so no other deck takes them
 - Command zone, main deck, sideboard and tokens kept apart, with **Suggested Tokens**
-- **Deck statistics**: mana curve, mana symbols vs. sources, value, Commander brackets (with a real two-card combo check), **combos** in the deck and one card away, **EDHREC** recommendations, the saltiest cards, **draw odds** and **sample hands**
+- **Deck statistics**: mana curve, mana symbols vs. sources, value, Commander brackets by the December 2026 rules (Game Changers, fast mana, a real two-card combo check), **combos** in the deck and one card away, **EDHREC** recommendations, the saltiest cards, **draw odds** and **sample hands**
 - **Deck versions**: save a version with a note, compare any two, restore one
 - The sideboard holds **swap options**: unclaimed until you move one into the deck
 - Autosave, Undo, and **Tear Down** to free a deck's cards (it asks what to do with the deck's Want List cards)
@@ -103,6 +103,15 @@ Breakers of E (BoE) keeps track of every Magic card that exists, the cards you o
   <img src="docs/images/deck-statistics.png" width="49%" alt="Deck statistics: mana curve and colors needed vs. sources">
   <img src="docs/images/deck-stats-edhrec.png" width="49%" alt="Deck statistics, EDHREC tab: what this commander's decks play, and which of those cards you have free">
 </p>
+
+### Playtest table (work in progress)
+- **▶ Playtest** on a deck: play it by yourself, or against another of your decks
+- Shuffle, draw and mulligan; play lands and spells, paying with the lands and mana sources you tap
+- Combat with attackers and blockers, tokens (with their pictures, or a printed-slip look when there's none), counters on the art, emblems, the command zone, graveyard and exile
+- Many cards' abilities are done for you: targets, damage, counters, searches, reveals, tokens, end-step and upkeep triggers; others show as reminders with a **▶ Do it** button
+- **Undo** takes back any move, untapping the lands you paid with
+- Each player has their own name, badge, sleeves and playmat
+- **Still being built:** not every card works yet. A note on the table says so, and anything it misses can be done by hand from the card's menu
 
 ### Trade Binder and Want List
 - **Trade Binder**: set copies aside to trade or sell, with Trade Value; **Traded / Sold** takes them out of your collection
@@ -139,6 +148,10 @@ Breakers of E (BoE) keeps track of every Magic card that exists, the cards you o
 - **Themes**: Dark, Light, Follow Windows, or your own colors
 - **Help** for every page (press F1) and a **Program Tour**
 - Lets you know when a new version is out
+
+### Coming next
+- The deck builder working on **your existing decks**: build onto a deck you started, or get swaps and cuts to improve one
+- More of the playtest table: more cards done for you
 
 ---
 

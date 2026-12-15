@@ -43,6 +43,17 @@
                 </StackPanel>
             </DockPanel>
 
+            <!-- The picked commander's picture (both, for a partner pair); hidden for 60-card color ideas -->
+            <StackPanel x:Name="PicturePanel" DockPanel.Dock="Right" Width="250" Margin="12,0,0,0">
+                <Image x:Name="CommanderPic" Width="244" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"
+                       MouseLeftButtonDown="CommanderPic_MouseDown" Cursor="Hand"
+                       ToolTip="Double-click for the larger card window"/>
+                <Image x:Name="PartnerPic" Width="244" Stretch="Uniform" Margin="0,8,0,0" Visibility="Collapsed"
+                       RenderOptions.BitmapScalingMode="HighQuality" MouseLeftButtonDown="CommanderPic_MouseDown" Cursor="Hand"
+                       ToolTip="Double-click for the larger card window"/>
+                <TextBlock x:Name="PicName" Margin="0,6,0,0" TextWrapping="Wrap" TextAlignment="Center" FontWeight="SemiBold"/>
+            </StackPanel>
+
             <DataGrid x:Name="IdeasGrid" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
                       GridLinesVisibility="None" RowHeaderWidth="0" SelectionMode="Single"
                       SelectionChanged="IdeasGrid_SelectionChanged" MouseDoubleClick="IdeasGrid_MouseDoubleClick">

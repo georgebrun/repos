@@ -25,12 +25,7 @@ namespace BreakersOfE.DeckBuilder
             List<Candidate> InRole(Role r) => cards.Where(p => p.Roles.Contains(r)).Select(p => p.Card).ToList();
 
             // The lowest bracket the cards allow (the same checks as Deck Statistics → Bracket).
-            int min = 1;
-            var because = new List<string>();
-            if (gameChangers.Count > 3) { min = 4; because.Add($"{gameChangers.Count} Game Changers"); }
-            else if (gameChangers.Count > 0) { min = 3; because.Add($"{gameChangers.Count} Game Changer{(gameChangers.Count == 1 ? "" : "s")}"); }
-            if (extraTurns.Count > 2 && min < 3) { min = 3; because.Add($"{extraTurns.Count} extra-turn cards"); }
-            if (twoCard.Count > 0 && min < 3) { min = 3; because.Add($"{twoCard.Count} two-card combo{(twoCard.Count == 1 ? "" : "s")}"); }
+            var (min, because) = Brackets.Lowest(gameChangers.Select(x => x.Name), extraTurns.Count, twoCard.Count);
 
             var sb = new StringBuilder();
             void Line(string label, string text) => sb.AppendLine($"{label,-20}{text}");
@@ -42,11 +37,13 @@ namespace BreakersOfE.DeckBuilder
             var themes = Builder.CommanderThemes(commanders);
             if (themes.Count > 0) Line("Plan:", string.Join(", ", themes));
             if (c.Bracket > 0) Line("Bracket aimed for:", BuildConstraints.BracketName(c.Bracket));      // 0: not known (a deck, not a draft)
-            Line("Cards show:", (min == 1 ? "Bracket 1–2" : min == 3 ? "at least Bracket 3" : "at least Bracket 4") +
+            Line("Cards show:", Brackets.Short(min) +
                                 (because.Count > 0 ? $" ({string.Join(", ", because)})" : " (nothing pushes it higher)"));
             sb.AppendLine();
 
             Line("Game Changers:", gameChangers.Count == 0 ? "None" : $"{gameChangers.Count} — {Names(gameChangers)}");
+            var fastMana = gameChangers.Where(x => Brackets.IsFastMana(x.Name)).ToList();
+            if (fastMana.Count > 0) Line("  Fast mana:", $"{fastMana.Count} — {Names(fastMana)}");
             Line("Two-card combos:", twoCard.Count == 0 ? "None" : "");
             foreach (var k in twoCard) sb.AppendLine($"  • {string.Join(" + ", k.Cards)}{(k.Results.Length > 0 ? " — " + k.Results : "")}");
             if (otherCombos.Count > 0)

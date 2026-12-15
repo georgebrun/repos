@@ -213,7 +213,16 @@ namespace BreakersOfE.Views.Playtest
                 else if (either) copy.ManaCost += a.BlightOrPay;
                 a = copy;
             }
-            if (a.AsksKicked && blightAsked)
+            if (a.Gift.Length > 0)
+            {
+                // "Gift a card" (Dawn's Truce): promised or not; "If the gift was promised, …" reads like a kicker.
+                var r = System.Windows.MessageBox.Show(this,
+                    $"{c.ShownName}: promise the gift ({a.Gift}) to an opponent?\n\nYes: promised (they get it first, then the spell does more).\nNo: not promised.",
+                    "Gift", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+                if (r == MessageBoxResult.Cancel) return;
+                _game.Kicked = r == MessageBoxResult.Yes;
+            }
+            else if (a.AsksKicked && blightAsked)
             {
                 // Answered by the blight question.
             }
@@ -309,6 +318,9 @@ namespace BreakersOfE.Views.Playtest
                 pm.Items.Add(new MenuItem { Header = $"{c.ShownName}: which player?", IsEnabled = false });
                 pm.Items.Add(Item("You", () => RunAbility(c, a, -1, x, paid)));
                 pm.Items.Add(Item(Opp is { } other ? other.Name : "An opponent", () => RunAbility(c, a, -2, x, paid)));
+                // "Any number of target players' graveyards" (Stonespeaker Crystal): both is a choice too.
+                if (a.Effects.Any(e => e.On == EffectOn.Player && e.What == "any"))
+                    pm.Items.Add(Item("Both of you", () => RunAbility(c, a, -3, x, paid)));
                 pm.IsOpen = true;
                 return;
             }
@@ -324,6 +336,49 @@ namespace BreakersOfE.Views.Playtest
                 return;
             }
             PickAbilityTarget(c, a, x, paid);
+        }
+
+        /// <summary>"Add {B} or {G} for each permanent destroyed this way" (Culling Ritual): how the mana is split, picked from a menu.</summary>
+        private void AskManaSplit(GameCard c, Game.AbilityFollowUp f)
+        {
+            string one = f.What[3].ToString(), two = f.What[4].ToString();
+            var seat = f.Seat >= 0 && f.Seat < _game.Seats.Count ? _game.Seats[f.Seat] : Me;
+            var m = new ContextMenu { Placement = PlacementMode.MousePoint };
+            m.Items.Add(new MenuItem { Header = $"{c.ShownName}: add {f.N} mana, {{{one}}} or {{{two}}} each", IsEnabled = false });
+            for (int k = f.N; k >= 0; k--)
+            {
+                int ones = k, twos = f.N - k;
+                string label = string.Join(" + ", new[] { ones > 0 ? $"{{{one}}} × {ones}" : "", twos > 0 ? $"{{{two}}} × {twos}" : "" }.Where(t => t.Length > 0));
+                m.Items.Add(Item(label, () => _game.AddMana(seat, new string(one[0], ones) + new string(two[0], twos), c.ShownName)));
+            }
+            m.IsOpen = true;
+        }
+
+        /// <summary>A villainous choice (This Is How It Ends): the player facing it picks one; "shuffle another creature" picks which.</summary>
+        private void AskVillainous(GameCard c, Game.AbilityFollowUp f)
+        {
+            var who = _game.Seats[f.Seat];
+            var options = f.What.Split("||");
+            var m = new ContextMenu { Placement = PlacementMode.MousePoint };
+            m.Items.Add(new MenuItem { Header = $"{c.ShownName}: {who.Name} faces a villainous choice", IsEnabled = false });
+            foreach (var opt in options)
+            {
+                string option = opt.Trim();
+                string shown = char.ToUpperInvariant(option[0]) + option[1..];
+                m.Items.Add(Item(shown, () =>
+                {
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(option, @"shuffles? another creature", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                    { _game.FaceChoice(who.Index, option); return; }
+                    var theirs = _game.Seats.SelectMany(s => s.Battlefield)
+                                      .Where(o => o.MergedInto == 0 && o.IsCreatureNow && (o.OwnerSeat >= 0 ? o.OwnerSeat : o.Seat) == who.Index).ToList();
+                    if (theirs.Count == 0) { _game.FaceChoice(who.Index, option); return; }
+                    var dlg = new CardPickWindow(this, $"{c.ShownName}: {who.Name}'s choice", "Pick the creature to shuffle into its owner's library.", theirs, 1, 1,
+                                                 caption: o => o.ShownName);
+                    if (dlg.ShowDialog() == true && dlg.Picked.Count > 0) _game.FaceChoice(who.Index, option, dlg.Picked[0]);
+                    else AskVillainous(c, f);                                  // it's a must: asked again
+                }));
+            }
+            m.IsOpen = true;
         }
 
         /// <summary>Where a revealed card ended up: "→ onto the battlefield", "→ bottom of the library" …</summary>
@@ -397,7 +452,7 @@ namespace BreakersOfE.Views.Playtest
             };
             copy.Effects.AddRange(a.Effects);
             if (!withCosts) return copy;                                    // the spell's extra costs are paid once, with the first mode
-            copy.ManaCost = a.ManaCost; copy.Life = a.Life; copy.LifeX = a.LifeX; copy.HalfLife = a.HalfLife; copy.Energy = a.Energy; copy.Timing = a.Timing;
+            copy.ManaCost = a.ManaCost; copy.Life = a.Life; copy.LifeX = a.LifeX; copy.HalfLife = a.HalfLife; copy.Energy = a.Energy; copy.Timing = a.Timing; copy.Gift = a.Gift;
             copy.Choices.AddRange(a.Choices);
             copy.OtherCosts.AddRange(a.OtherCosts);
             return copy;
@@ -742,6 +797,12 @@ namespace BreakersOfE.Views.Playtest
             {
                 switch (f.Kind)
                 {
+                    case EffectKind.Mana when f.What.StartsWith("or:") && f.What.Length == 5:
+                        AskManaSplit(c, f);
+                        break;
+                    case EffectKind.Villainous when f.Seat >= 0 && f.Seat < _game.Seats.Count:
+                        AskVillainous(c, f);
+                        break;
                     case EffectKind.LookTop when f.Seat >= 0 && f.Seat < _game.Seats.Count:
                         // "the top N cards of target player's library": that player's
                         if (_game.Seats[f.Seat].Library.Count > 0) OpenBrowser(Zone.Library, Math.Max(1, f.N), _game.Seats[f.Seat]);

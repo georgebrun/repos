@@ -245,6 +245,32 @@ namespace BreakersOfE.Services
                 .OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList();   // A→Z; the label says free / in use / not owned
         }
 
+        /// <summary>
+        /// The picture to show for a commander (What can I build?): your own free copy's printing first, then any copy
+        /// you own, then the card pool's first printing. Null when the card isn't found.
+        /// </summary>
+        public static (string ScryfallId, string Url)? PictureOf(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return null;
+            try
+            {
+                using (var cdb = new CollectionDbContext())
+                {
+                    var mine = cdb.CollectionEntries.AsNoTracking()
+                        .Where(x => x.Name == name && x.Quantity > 0 && x.ScryfallId != "")
+                        .Select(x => new { x.ScryfallId, x.ImageNormalUrl, Free = x.Quantity - x.UsedCount })
+                        .ToList()
+                        .OrderByDescending(x => x.Free > 0).FirstOrDefault();
+                    if (mine != null) return (mine.ScryfallId, mine.ImageNormalUrl ?? "");
+                }
+                using var db = new AppDbContext();
+                var pool = db.PoolCards.AsNoTracking().Where(x => x.Name == name && !x.IsToken)
+                    .Select(x => new { x.ScryfallId, x.ImageNormalUrl }).FirstOrDefault();
+                return pool == null ? null : (pool.ScryfallId, pool.ImageNormalUrl ?? "");
+            }
+            catch { return null; }
+        }
+
         /// <summary>Copies you own and free copies, by card name.</summary>
         private static Dictionary<string, (int Owned, int Free)> OwnedByName()
         {

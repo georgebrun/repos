@@ -118,6 +118,8 @@ namespace BreakersOfE.Playtest
         /// <see cref="Effect.What"/> is the filter, then "|greatest", "|all" (each player). They choose when there's a choice.
         /// </summary>
         OpponentSacrifices,
+        /// <summary>"… faces a villainous choice — A, or B" (<see cref="Effect.What"/>: "A||B"): the player facing it picks one.</summary>
+        Villainous,
         /// <summary>"Shuffle your graveyard into your library".</summary>
         ShuffleGraveyard,
         /// <summary>"Double the number of +1/+1 counters on target creature" (<see cref="Effect.What"/>: the kind).</summary>
@@ -259,6 +261,9 @@ namespace BreakersOfE.Playtest
         /// "kicked" for "If ~'s additional cost was paid, …". With <see cref="BlightOrPay"/>: blight it, or pay that mana instead.
         /// </summary>
         public int OptionalBlight { get; set; }
+
+        /// <summary>"Gift a card" (Dawn's Truce): asked as it's cast; promised means "kicked" for "If the gift was promised, …".</summary>
+        public string Gift { get; set; } = "";
         public string BlightOrPay { get; set; } = "";
 
         /// <summary>"X can't be greater than …" (Soul Immolation: "the greatest toughness among creatures you control"); "" = no limit.</summary>
@@ -403,6 +408,7 @@ namespace BreakersOfE.Playtest
             }
             t = Regex.Replace(t, @"\bthis (creature|artifact|enchantment|land|permanent|Equipment|Vehicle|planeswalker|card|token|Aura|spell|Class|Saga)\b", "~", I);
             // "If ~'s additional cost was paid, …" (an optional blight, Burning Curiosity) reads like a kicker.
+            t = Regex.Replace(t, @"\bIf the gift was promised\b", "If ~ was kicked", I);       // a gift reads like a kicker too
             return Regex.Replace(t, @"\bIf ~'s additional cost was paid\b", "If ~ was kicked", I);
         }
 
@@ -666,6 +672,22 @@ namespace BreakersOfE.Playtest
             // "Exile ~, then return her to the battlefield transformed …": one thing, not two.
             effect = Regex.Replace(effect, @"\b(Exile|exile) ~, then return (it|him|her|them|~) to the battlefield transformed", "Exile ~ and return $2 to the battlefield transformed");
             foreach (var s in Regex.Split(effect, @"(?<=\.)\s+(?=[A-Z~])"))
+            {
+                // "Target opponent sacrifices a creature of their choice, discards three cards, then loses 5 life" / "You return a
+                // creature card …, draw three cards, then gain 5 life" (Cruel Ultimatum): three or more things one player does, one by one.
+                var subj = Regex.Match(s.Trim().TrimEnd('.'), @"^(Target opponent|Each opponent|Target player|Each player|You) (.+)$", I);
+                if (subj.Success)
+                {
+                    var clauses = Regex.Split(subj.Groups[2].Value, @",\s+(?:then\s+|and\s+)?", I);
+                    if (clauses.Length >= 3 && clauses.All(cl => Regex.IsMatch(cl, @"^(sacrifices?|discards?|loses?|gains?|draws?|mills?|returns?)\b", I)))
+                    {
+                        bool you = subj.Groups[1].Value.Equals("You", StringComparison.OrdinalIgnoreCase);
+                        foreach (var cl in clauses)
+                            yield return you ? (Regex.IsMatch(cl, @"^(gain|lose)\b", I) ? "You " + cl : char.ToUpperInvariant(cl[0]) + cl[1..])
+                                             : (subj.Groups[1].Value.Equals("Target opponent", StringComparison.OrdinalIgnoreCase) ? "Each opponent" : subj.Groups[1].Value) + " " + cl;
+                        continue;
+                    }
+                }
                 foreach (var part in Regex.Split(s.Trim().TrimEnd('.'), @",\s+then\s+|\.\s*Then\s+", I))
                 {
                     string p = part.Trim();
@@ -792,6 +814,7 @@ namespace BreakersOfE.Playtest
                     }
                     yield return Regex.Replace(p, @"^You draw\b", "Draw", I);
                 }
+            }
         }
 
         private static string Normal(string s)
@@ -829,6 +852,9 @@ namespace BreakersOfE.Playtest
                 }
                 // "It deals 1 damage …", "Tap it", "It gains haste …": the target just picked, or the card itself.
                 string it = prev?.On is EffectOn.Target or EffectOn.AnyTarget ? "target creature" : "~";
+                // "Choose target creature. Roll X dice. For each even result, put two -1/-1 counters on that creature": the one chosen.
+                if (it == "~" && Regex.IsMatch(s, @"^For each (even|odd) result\b", I) && a.Effects.Any(x => x is { Kind: EffectKind.Note, On: EffectOn.Target }))
+                    it = "target creature";
                 // "If that spell is countered this way, exile it instead …" (Dissipate, Memory Lapse, Remand): where the counter sends it.
                 var instead = Regex.Match(s, @"^If that spell is countered this way, (exile it|put it on top of its owner's library|put it into its owner's hand)", I);
                 if (instead.Success && prev?.Kind == EffectKind.Counter)
@@ -1000,7 +1026,7 @@ namespace BreakersOfE.Playtest
                 var kick = Regex.Match(s, @"^If ~ was kicked, (.+?)( instead)?$", I);
                 if (kick.Success)
                 {
-                    string body = kick.Groups[1].Value;
+                    string body = Regex.Replace(kick.Groups[1].Value, @"^(permanents you control|creatures you control|you) also ", "$1 ", I);
                     if (kick.Groups[2].Success && prev != null && prev.Cond.Length == 0 && a.Effects.Count > 0 && ReferenceEquals(a.Effects[^1], prev))
                     {
                         Effect? alt = null;
@@ -1092,7 +1118,14 @@ namespace BreakersOfE.Playtest
                     prev = ex;
                     continue;
                 }
-                if (IsNote(s)) { a.Effects.Add(new Effect(EffectKind.Note, Text: s)); continue; }       // before "It" becomes "~"
+                if (IsNote(s))
+                {
+                    // "Choose target creature" (Attempted Murder): picked as it's cast; "that creature" after it is the one picked.
+                    var noted = new Effect(EffectKind.Note, Regex.IsMatch(s, @"^Choose target (creature|permanent|artifact|land|planeswalker)$", I) ? EffectOn.Target : EffectOn.None, Text: s);
+                    a.Effects.Add(noted);
+                    if (noted.On == EffectOn.Target) prev = noted;
+                    continue;
+                }                                                            // before "It" becomes "~"
                 // "You may discard a card. If you do, draw a card" (Haggle): the draw only when a card was discarded.
                 var ifDo = Regex.Match(s, $@"^If you do, draw {Num} cards?$", I);
                 if (ifDo.Success && prev?.Kind is EffectKind.Discard or EffectKind.DiscardRandom)
@@ -1135,6 +1168,16 @@ namespace BreakersOfE.Playtest
             {
                 var inner = ReadEffect(char.ToUpperInvariant(flip.Groups[2].Value[0]) + flip.Groups[2].Value[1..]);
                 return inner with { Cond = flip.Groups[1].Value.ToLowerInvariant(), Text = s };
+            }
+            // "Choose target creature. Roll X six-sided dice …" (Attempted Murder): the target, picked as it's cast.
+            if (Regex.IsMatch(s, @"^Choose target (creature|permanent|artifact|land|planeswalker)$", I)) return new(EffectKind.Note, EffectOn.Target, Text: s);
+            // "For each even result, put two -1/-1 counters on that creature" / "For each odd result, create …": times the dice that came up so.
+            var parity = Regex.Match(s, @"^For each (even|odd) result, (.+)$", I);
+            if (parity.Success)
+            {
+                string rest = Regex.Replace(parity.Groups[2].Value, @"\bthat creature\b", "target creature", I);
+                var inner = ReadEffect(char.ToUpperInvariant(rest[0]) + rest[1..]);
+                if (inner.Kind != EffectKind.Reminder) return inner with { Per = parity.Groups[1].Value.ToLowerInvariant() + " result", Text = s };
             }
             Match m;
             int N(int group) => Number(m.Groups[group].Value) ?? 1;
@@ -1191,6 +1234,12 @@ namespace BreakersOfE.Playtest
             if (Regex.IsMatch(s, @"^(Destroy|Exile|Return|Tap|Untap|Sacrifice|Draw|You gain|You lose|Put|Create)\b.*\s(if|unless)\s", I) ||
                 Regex.IsMatch(s, @"^~ deals .+\s(if|unless)\s", I))
                 return new(EffectKind.Reminder, Text: s);
+            // "Add {B} or {G} for each permanent destroyed this way" (Culling Ritual): one mana each, the colors asked.
+            var manaEach = Regex.Match(s, @"^Add \{[WUBRGC]\} or \{[WUBRGC]\} for each (.+)$", I);
+            if (manaEach.Success) return new(EffectKind.Mana, EffectOn.You, 1, Text: s, Per: manaEach.Groups[1].Value);
+            // "… faces a villainous choice — They lose 5 life, or they shuffle another creature they own into their library".
+            var villain = Regex.Match(s, @"^(?:(?:Each|Target) opponent )?(?:then )?faces? a villainous choice\s*[—-]\s*(.+?), or (.+)$", I);
+            if (villain.Success) return new(EffectKind.Villainous, EffectOn.Opponents, What: villain.Groups[1].Value.Trim() + "||" + villain.Groups[2].Value.Trim(), Text: s);
             // "… for each Elf you control", "Draw a card for each creature you control": the amount times the count (counted as it's done).
             var per = Regex.Match(s, @"^(.+?) for each (.+)$", I);
             if (per.Success && !Regex.IsMatch(s, @"^You gain \w+ life for each creature you control$", I) && Regex.IsMatch(per.Groups[1].Value, @"^(Put|Draw|You gain|You lose|~ deals|Create|Each opponent loses|Target player loses|Target opponent loses|Target creature gets|~ gets|Creatures you control get)\b", I))
@@ -1473,7 +1522,8 @@ namespace BreakersOfE.Playtest
             if (Regex.IsMatch(s, @"^Turn target face-down creature face up$", I)) return new(EffectKind.FaceDown, EffectOn.Target, What: "up", Text: s);
             if (Regex.IsMatch(s, @"^Exile all creature cards from target player's graveyard$", I)) return new(EffectKind.ExileGraveyards, EffectOn.Player, What: "creature", Text: s);
             if (Regex.IsMatch(s, @"^(?:Target|target) creature's owner shuffles it into their library$", I)) return new(EffectKind.ShuffleIn, EffectOn.Target, Text: s);
-            if (Regex.IsMatch(s, @"^Exile any number of target players' graveyards$", I)) return new(EffectKind.ExileGraveyards, EffectOn.You, Text: s);
+            // "Exile any number of target players' graveyards" (Stonespeaker Crystal): you, them, or both, picked as it's done.
+            if (Regex.IsMatch(s, @"^Exile any number of target players' graveyards$", I)) return new(EffectKind.ExileGraveyards, EffectOn.Player, What: "any", Text: s);
             if ((m = Regex.Match(s, $@"^Put {Num} (\S+) counters? on each creature you control that entered this turn$", I)).Success)
                 return new(EffectKind.Counters, EffectOn.EachYours, Number(m.Groups[1].Value) ?? 1, What: m.Groups[2].Value + "|entered", Text: s);
             if ((m = Regex.Match(s, $@"^(?:Then )?discard {Num} of them$", I)).Success) return new(EffectKind.Discard, EffectOn.You, Number(m.Groups[1].Value) ?? 1, Text: s);
@@ -1905,8 +1955,11 @@ namespace BreakersOfE.Playtest
             bool exactly = false;
             string escalate = "";
             string xMax = "";
+            string gift = "";
             foreach (var line in lines)
             {
+                var giftLine = Regex.Match(line, @"^Gift (an? [\w ]+?)\.?$", I);
+                if (giftLine.Success) { gift = giftLine.Groups[1].Value; continue; }
                 if (line.StartsWith("•")) { modes.Add(line.TrimStart('•', ' ')); continue; }
                 var esc = Regex.Match(line, @"^Escalate(?:—|\s+)(.+?)\.?$", I);
                 if (esc.Success) { escalate = esc.Groups[1].Value.Trim(); continue; }
@@ -1936,7 +1989,7 @@ namespace BreakersOfE.Playtest
             }
             Ability Make(string text, string? label = null)
             {
-                var a = new Ability { Kind = AbilityKind.Spell, From = Zone.Stack, Text = label ?? text, CostText = "", EffectText = text, XMax = xMax };
+                var a = new Ability { Kind = AbilityKind.Spell, From = Zone.Stack, Text = label ?? text, CostText = "", EffectText = text, XMax = xMax, Gift = gift };
                 if (extraCost.Length > 0)
                     ReadCosts(char.ToUpperInvariant(extraCost[0]) + extraCost[1..], a);
                 ReadEffects(text, a);
@@ -1961,6 +2014,15 @@ namespace BreakersOfE.Playtest
                 {
                     string text = Regex.Replace(kind.Groups[3].Value, @"\ba card of the chosen kind\b", $"a {k.ToLowerInvariant()} card", I);
                     result.Add(Make(text, $"Choose {k.ToLowerInvariant()}: {text}"));
+                }
+            }
+            else if (main.Length > 0 && Regex.Match(main, @"^(Destroy|Exile) all (\w+) or all (\w+)\.", I) is { Success: true } either)
+            {
+                // "Destroy all lands or all creatures" (Catastrophe): one or the other, picked as it's cast.
+                foreach (var k in new[] { either.Groups[2].Value, either.Groups[3].Value })
+                {
+                    string text = $"{either.Groups[1].Value} all {k}.";
+                    result.Add(Make(text, $"{either.Groups[1].Value} all {k}"));
                 }
             }
             else if (main.Length > 0)

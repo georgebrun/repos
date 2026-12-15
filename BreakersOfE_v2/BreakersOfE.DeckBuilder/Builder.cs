@@ -205,7 +205,7 @@ namespace BreakersOfE.DeckBuilder
             private readonly Dictionary<string, List<ComboInfo>> _combosOf = new(StringComparer.OrdinalIgnoreCase);
             private readonly bool _power;
             private readonly bool _constructed;
-            private int _gameChangers, _extraTurns;
+            private int _gameChangers, _fastMana, _extraTurns;
             private decimal _spent, _value;
             /// <summary>60-card: spells (copies) picked at mana value 1 … 6+.</summary>
             private readonly int[] _curve = new int[6];
@@ -266,11 +266,9 @@ namespace BreakersOfE.DeckBuilder
             private bool BreaksBracket(Eligible e)
             {
                 if (e.Card.IsGameChanger && _gameChangers >= _c.GameChangerLimit) return true;
-                if (!_c.AllowLandDenialAndExtraTurns)
-                {
-                    if (LandDenial.IsMatch(e.Card.OracleText)) return true;
-                    if (GivesExtraTurns(e.Card) && (_c.Bracket <= 2 || _extraTurns >= 1)) return true;
-                }
+                if (e.Card.IsGameChanger && Brackets.IsFastMana(e.Card.Name) && _fastMana >= _c.FastManaLimit) return true;
+                if (!_c.AllowLandDenial && LandDenial.IsMatch(e.Card.OracleText)) return true;
+                if (GivesExtraTurns(e.Card) && _extraTurns >= _c.ExtraTurnLimit) return true;
                 if (!_c.AllowTwoCardCombos &&
                     _combosOf.TryGetValue(e.Card.Name, out var mine) &&
                     mine.Any(k => k.TwoCardInfinite && k.Cards.Where(n => !n.Equals(e.Card.Name, StringComparison.OrdinalIgnoreCase)).All(_picked.Contains)))
@@ -406,6 +404,7 @@ namespace BreakersOfE.DeckBuilder
                 _spent += pick.Cost * pick.ToGet;
                 _value += (e.Card.Price ?? 0) * pick.Copies;
                 if (e.Card.IsGameChanger) _gameChangers++;
+                if (e.Card.IsGameChanger && Brackets.IsFastMana(e.Card.Name)) _fastMana++;
                 if (ExtraTurn.IsMatch(e.Card.OracleText)) _extraTurns++;
                 if (_constructed && !e.Card.IsLand) _curve[Bucket(e.Card)] += pick.Copies;
                 _picked.Add(e.Card.Name);
@@ -470,6 +469,7 @@ namespace BreakersOfE.DeckBuilder
                     if (card.FreeCopies <= 0 && cost > _c.SpendLimit)
                         Deck.Notes.Add($"{card.Name} costs ${cost:0.00} to get — more than the spend limit (${_c.SpendLimit:0.00}).");
                     if (card.IsGameChanger) _gameChangers++;
+                    if (card.IsGameChanger && Brackets.IsFastMana(card.Name)) _fastMana++;
                     Deck.Picks.Add(new Pick
                     {
                         Card = card, Roles = roles, Locked = true, IsCommander = true,

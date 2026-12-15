@@ -119,14 +119,18 @@ namespace BreakersOfE.Views.Dialogs
                     int need = step.Role is { } r ? Math.Max(0, step.Target - InRole(others.Concat(Keys), r))
                                                   : Math.Max(0, _spellSlots - spellsElsewhere);
                     int gc = GameChangersIn(others);
+                    int fastGc = FastManaIn(others);
                     int got = 0, spells = spellsElsewhere;
                     ticked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     foreach (var o in options)
                     {
                         if (got >= need) break;
                         if (o.Card.IsGameChanger && gc >= _ctx.Constraints.GameChangerLimit) continue;
+                        bool fast = o.Card.IsGameChanger && DeckBuilder.Brackets.IsFastMana(o.Card.Name);
+                        if (fast && fastGc >= _ctx.Constraints.FastManaLimit) continue;
                         if (!o.Card.IsLand && spells + CopiesOf(o.Card.Name) > _spellSlots) continue;
                         if (o.Card.IsGameChanger) gc++;
+                        if (fast) fastGc++;
                         ticked.Add(o.Card.Name);
                         got += CopiesOf(o.Card.Name);
                         if (!o.Card.IsLand) spells += CopiesOf(o.Card.Name);
@@ -160,6 +164,10 @@ namespace BreakersOfE.Views.Dialogs
 
         private int GameChangersIn(IEnumerable<string> names) => _ctx.Constraints.IsConstructed ? 0 :
             names.Distinct(StringComparer.OrdinalIgnoreCase).Count(IsGameChanger) + _ctx.Commanders.Count(c => c.IsGameChanger);
+
+        /// <summary>Permanent Fast Mana Game Changers among these (Bracket 3 allows none; 4 up to 3).</summary>
+        private int FastManaIn(IEnumerable<string> names) => _ctx.Constraints.IsConstructed ? 0 :
+            names.Distinct(StringComparer.OrdinalIgnoreCase).Count(n => IsGameChanger(n) && DeckBuilder.Brackets.IsFastMana(n));
 
         private void ShowCount()
         {
@@ -226,6 +234,15 @@ namespace BreakersOfE.Views.Dialogs
                 {
                     row.Use = false;
                     StatusText.Text = $"Bracket {_ctx.Constraints.Bracket} allows {(limit == 0 ? "no" : "up to " + limit)} Game Changer{(limit == 1 ? "" : "s")}. Untick one first.";
+                    return;
+                }
+                int fastLimit = _ctx.Constraints.FastManaLimit;
+                if (row.IsGameChanger && DeckBuilder.Brackets.IsFastMana(row.Name) && FastManaIn(others.Concat(here)) >= fastLimit)
+                {
+                    row.Use = false;
+                    StatusText.Text = fastLimit == 0
+                        ? $"{row.Name} is a Permanent Fast Mana Game Changer: Bracket {_ctx.Constraints.Bracket} doesn't allow those."
+                        : $"Bracket {_ctx.Constraints.Bracket} allows up to {fastLimit} Permanent Fast Mana Game Changers. Untick one first.";
                     return;
                 }
                 if (!row.IsLand && Spells(others.Concat(here).Concat(Keys)) + CopiesOf(row.Name) > _spellSlots)

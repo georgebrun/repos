@@ -84,10 +84,10 @@
                 <TextBlock Text="Bracket" FontWeight="SemiBold"/>
                 <ComboBox x:Name="BracketBox" Margin="0,4,0,10" SelectedIndex="2">
                     <ComboBoxItem Content="1 — Exhibition"/>
-                    <ComboBoxItem Content="2 — Core"/>
-                    <ComboBoxItem Content="3 — Upgraded"/>
-                    <ComboBoxItem Content="4 — Optimized"/>
-                    <ComboBoxItem Content="5 — cEDH"/>
+                    <ComboBoxItem Content="2 — Battlecruiser"/>
+                    <ComboBoxItem Content="3 — Clash"/>
+                    <ComboBoxItem Content="4 — High-Power"/>
+                    <ComboBoxItem Content="5 — Unlimited"/>
                 </ComboBox>
                 </StackPanel>
 

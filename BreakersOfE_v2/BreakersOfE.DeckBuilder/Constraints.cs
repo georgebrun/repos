@@ -64,12 +64,16 @@ namespace BreakersOfE.DeckBuilder
         public bool UseGuide { get; init; } = true;
         public RoleGuide Guide { get; init; } = RoleGuide.CommanderDefault();
 
-        /// <summary>Game Changers the bracket allows (Brackets 1–2: none; 3: up to 3; 4–5: any).</summary>
-        public int GameChangerLimit => IsConstructed ? int.MaxValue : Bracket <= 2 ? 0 : Bracket == 3 ? 3 : int.MaxValue;
-        /// <summary>Two-card infinite combos allowed (Bracket 4–5 only; 3 allows late-game ones, which cards can't tell). Constructed: always.</summary>
-        public bool AllowTwoCardCombos => IsConstructed || Bracket >= 4;
-        /// <summary>Mass land denial and chained extra turns (Bracket 4–5 only). Constructed: the format decides.</summary>
-        public bool AllowLandDenialAndExtraTurns => IsConstructed || Bracket >= 4;
+        /// <summary>Game Changers the bracket allows (see <see cref="Brackets"/>: 1–2 none, 3 up to 3, 4 up to 6, 5 any).</summary>
+        public int GameChangerLimit => IsConstructed ? int.MaxValue : Brackets.GameChangerLimit(Bracket);
+        /// <summary>Permanent Fast Mana Game Changers allowed (3 none, 4 up to 3, 5 any).</summary>
+        public int FastManaLimit => IsConstructed ? int.MaxValue : Brackets.FastManaLimit(Bracket);
+        /// <summary>Two-card infinite combos allowed (Bracket 4–5). Constructed: always.</summary>
+        public bool AllowTwoCardCombos => IsConstructed || Brackets.AllowsTwoCardCombos(Bracket);
+        /// <summary>Mass land denial (Bracket 5 only). Constructed: the format decides.</summary>
+        public bool AllowLandDenial => IsConstructed || Brackets.AllowsLandDenial(Bracket);
+        /// <summary>Extra-turn cards allowed (1–3: one, no chaining; 4–5 any). Constructed: any.</summary>
+        public int ExtraTurnLimit => IsConstructed ? int.MaxValue : Brackets.ExtraTurnLimit(Bracket);
 
         /// <summary>The same constraints with other locked cards (Guided Build: the cards chosen so far).</summary>
         public BuildConstraints WithLocked(IReadOnlyCollection<string> locked, IReadOnlyDictionary<string, int>? lockedCopies = null) => new()
@@ -108,12 +112,8 @@ namespace BreakersOfE.DeckBuilder
             return scaled;
         }
 
-        /// <summary>"3 — Upgraded".</summary>
-        public static string BracketName(int bracket) => bracket switch
-        {
-            1 => "1 — Exhibition", 2 => "2 — Core", 3 => "3 — Upgraded", 4 => "4 — Optimized", 5 => "5 — cEDH",
-            _ => bracket.ToString(),
-        };
+        /// <summary>"3 — Clash".</summary>
+        public static string BracketName(int bracket) => Brackets.Label(bracket);
     }
 
     /// <summary>One guide target: how many cards of a role, and whether it's on.</summary>

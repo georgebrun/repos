@@ -19,7 +19,7 @@ namespace BreakersOfE.Playtest
             "Flying", "Reach", "Trample", "Haste", "Vigilance", "Deathtouch", "Lifelink", "First strike", "Double strike",
             "Menace", "Indestructible", "Hexproof", "Shroud", "Ward", "Defender", "Infect", "Protection",
             // Until end of turn, from abilities (not read from rules text as keywords):
-            "Fear", "Intimidate", "Shadow", "Forestwalk", "Islandwalk", "Swampwalk", "Mountainwalk", "Plainswalk",
+            "Undying", "Persist", "Fear", "Intimidate", "Shadow", "Forestwalk", "Islandwalk", "Swampwalk", "Mountainwalk", "Plainswalk",
             "Can't be blocked", "Can't block", "Can't attack", "Regenerate", "Must attack", "Must block", "Must be blocked", "Lure",
         };
 

@@ -90,7 +90,7 @@ namespace BreakersOfE.Views.Playtest
                 MyRow.Height = new GridLength(two ? 3 : 1, GridUnitType.Star);
             }
             string first = _game.Seats.Count > 0 ? _game.Seats[0].DeckName : _deck.Name, second = two ? _game.Seats[1].DeckName : "";
-            WindowTitleBar.Title = two ? $"Playtest — {first} against {second}" : $"Playtest — {_deck.Name}";
+            WindowTitleBar.Title = (two ? $"Playtest — {first} against {second}" : $"Playtest — {_deck.Name}") + " (work in progress)";
             DeckText.Text = two ? $"{first}  against  {second}" : _deck.Name;
             _oppVisuals.Clear();
             if (opp == null) return;

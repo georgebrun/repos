@@ -1,5 +1,18 @@
-# What's New in 2.1.4
-> Two-sided tokens, one row each; 2.1.3's phone lists by Dropbox; 2.1.2's phone lists; 2.1.1's two-sided tokens; and 2.1.0's deck builder, with card tags, combos, EDHREC, salt, a Want List per deck, print slips and deck versions.
+# What's New in 2.2.0
+> The playtest table (a work in progress), the Commander Brackets of December 14, 2026, and the commander's picture in What can I build?; 2.1.4's two-sided tokens, one row each; 2.1.3's phone lists by Dropbox; 2.1.2's phone lists; 2.1.1's two-sided tokens; and 2.1.0's deck builder.
+
+## 2.2.0: Playtest table (work in progress)
+- **▶ Playtest** on a deck (Edit → Decks, or View → Decks) opens a table to play the deck by yourself, or against another of your decks: draw, mulligan, play lands and spells, pay mana, attack and block, tokens, counters, and Undo for any move. See [[playtest]].
+- Many cards' abilities are done for you; others are reminders you do yourself. **It's still a work in progress and not every card works yet.** A yellow note at the top of the table says so, and anything it misses can be done by hand from the card's menu.
+
+## 2.2.0: Commander Brackets, December 2026
+- The brackets have their new names: **1 Exhibition, 2 Battlecruiser, 3 Clash, 4 High-Power, 5 Unlimited**.
+- The new rules, on the Build page, in Guided Build, on Deck Statistics → **Bracket** and on the **Rule 0 Sheet**: Clash allows up to 3 Game Changers but no **Permanent Fast Mana** ones (Ancient Tomb, Chrome Mox, Mana Vault …) and no two-card combos; High-Power allows up to 6 Game Changers, at most 3 of them fast mana, plus combos and extra turns; mass land denial is Unlimited only.
+- Run **Update Database** for the rest: Griselbrand and Sylvan Primordial unbanned, and the Game Changers list's new and removed cards, come from Scryfall.
+- Your decks aren't changed: Deck Statistics simply works out their bracket by the new rules when you open them. See [[statistics]] and [[build]].
+
+## 2.2.0: What can I build?
+- The commander you pick shows its picture on the right (both, for a partner pair), from your own copy when you have one. Double-click it for the larger card window.
 
 ## 2.1.4: Two-sided tokens, one row each
 - A two-sided token card is one row of its own now, **Officer // Treasure**, with its own quantity, Used and Available, and one line in a deck. Your existing pairs are converted the first time this version starts (backed up first). See [[two-sided-tokens]].

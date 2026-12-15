@@ -66,10 +66,25 @@ namespace BreakersOfE.Playtest
             return Of(q, seat, seats);
         }
 
+        /// <summary>What a "where X is …" phrase counts, as <see cref="Of"/> does (Slime Against Humanity's X).</summary>
+        public static int? Count(string phrase, Seat seat, IReadOnlyList<Seat> seats) => Of(phrase.Trim().TrimEnd('.'), seat, seats);
+
         /// <summary>What a phrase counts: "the number of creatures you control", "your life total", "1 plus the number of …".</summary>
         private static int? Of(string phrase, Seat seat, IReadOnlyList<Seat> seats)
         {
             string q = phrase.Trim();
+            q = Regex.Replace(q, @"^the (?:total )?number of ", "", I);
+            // "cards you own in exile and in your graveyard that are Oozes or are named Slime Against Humanity".
+            var orNamed = Regex.Match(q, @"^cards (?:you own )?in ((?:exile|your graveyard)(?:,? and (?:in )?(?:exile|your graveyard))*) that are (\w+?)s? or are named (.+)$", I);
+            if (orNamed.Success)
+            {
+                string type = orNamed.Groups[2].Value, named = orNamed.Groups[3].Value.Trim();
+                int total = 0;
+                foreach (var where in Regex.Split(orNamed.Groups[1].Value, @",?\s+and\s+(?:in\s+)?", I))
+                    total += Zone(where.Trim(), seat, seats).Count(o => Regex.IsMatch(o.Card.TypeLine ?? "", $@"\b{Regex.Escape(type)}\b", I) ||
+                                                                         string.Equals(o.Card.Name, named, StringComparison.OrdinalIgnoreCase));
+                return total;
+            }
             // "twice the number of cards in your hand" (Mordenkainen's Dog Illusion).
             var twice = Regex.Match(q, @"^(twice|three times) (.+)$", I);
             if (twice.Success) return Of(twice.Groups[2].Value, seat, seats) is int k ? k * (twice.Groups[1].Value.StartsWith("t", StringComparison.OrdinalIgnoreCase) && twice.Groups[1].Value.Length == 5 ? 2 : 3) : null;

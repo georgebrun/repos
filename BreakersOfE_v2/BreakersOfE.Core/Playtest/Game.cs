@@ -425,6 +425,28 @@ namespace BreakersOfE.Playtest
         public void Move(GameCard card, Zone to, Place place = Place.Top, double x = 0, double y = 0,
                          bool backUp = false, bool faceDown = false, bool tapped = false)
         {
+            // Undying / persist: a creature that dies with no +1/+1 (or -1/-1) counters comes back with one.
+            string? back = null;
+            double bx = 0, by = 0;
+            if (to == Zone.Graveyard && Seats[card.Seat].Find(card.Id) is { } dying && Seats[card.Seat].ZoneOf(dying) == Zone.Battlefield &&
+                dying.IsCreatureNow && !dying.IsToken && dying.MergedInto == 0 && !dying.ExileIfDies)
+            {
+                if (HasKeyword(dying, "Undying") && dying.Counters.GetValueOrDefault("+1/+1") <= 0) back = "+1/+1";
+                else if (HasKeyword(dying, "Persist") && dying.Counters.GetValueOrDefault("-1/-1") <= 0) back = "-1/-1";
+                bx = dying.X; by = dying.Y;
+            }
+            MoveCore(card, to, place, x, y, backUp, faceDown, tapped);
+            if (back == null) return;
+            var owner = Seats[card.OwnerSeat >= 0 && card.OwnerSeat < Seats.Count ? card.OwnerSeat : card.Seat];
+            if (owner.Find(card.Id) is not { } dead || owner.ZoneOf(dead) != Zone.Graveyard) return;
+            Write($"{dead.ShownName} has {(back == "+1/+1" ? "undying" : "persist")}: it returns with a {back} counter.");
+            MoveCore(dead, Zone.Battlefield, Place.Top, bx, by);
+            if (owner.Find(card.Id) is { } returned && owner.ZoneOf(returned) == Zone.Battlefield) AddCounters(returned, back, 1);
+        }
+
+        private void MoveCore(GameCard card, Zone to, Place place = Place.Top, double x = 0, double y = 0,
+                              bool backUp = false, bool faceDown = false, bool tapped = false)
+        {
             var seat = Seats[card.Seat];
             var c = seat.Find(card.Id);
             if (c == null) return;
@@ -1150,6 +1172,16 @@ namespace BreakersOfE.Playtest
             return ok;
         }
 
+        /// <summary>Mana an effect adds, in one move ("BBG": {B}{B}{G}, Culling Ritual's split).</summary>
+        public void AddMana(Seat seat, string symbols, string from)
+        {
+            if (symbols.Length == 0) return;
+            Remember($"{from}: add mana");
+            foreach (char ch in symbols) seat.Mana[ch.ToString()] = seat.Mana.GetValueOrDefault(ch.ToString()) + 1;
+            Write($"{from}: {ManaSources.Symbols(symbols)} added. Pool: {seat.ManaText}.");
+            Done();
+        }
+
         /// <summary>Add (or with a negative number, spend) mana of one kind by hand.</summary>
         public void ChangeMana(Seat seat, string kind, int delta)
         {
@@ -1412,6 +1444,15 @@ namespace BreakersOfE.Playtest
             int lastDestroyed = 0, lastDealt = 0;                     // what the effect before destroyed, and the damage it dealt
             var lastMade = new List<GameCard>();                      // the tokens just created ("Put X +1/+1 counters on it")
             bool waitForPick = false;                                 // a pick from the graveyard: the rest waits for it
+            var lastRolls = new List<int>();                          // the dice just rolled ("For each even result, …")
+            _lastShuffledOwner = -1;
+            // "Gift a card" promised (Dawn's Truce): they get it before the spell's other effects.
+            if (ability.Gift.Length > 0 && _kicked)
+            {
+                if (Regex.IsMatch(ability.Gift, @"^an? (extra )?card$", RegexOptions.IgnoreCase))
+                    foreach (var o in Others(seat).ToList()) { Write($"{name}: the gift is promised: {o.Name} draws a card."); Draw(o, 1); }
+                else Write($"{name}: the gift is promised: give an opponent {ability.Gift} yourself.");
+            }
             foreach (var e0 in ability.Effects)
             {
                 if (waitForPick) break;
@@ -1468,6 +1509,13 @@ namespace BreakersOfE.Playtest
                 {
                     // "… for each Elf you control": counted now. "For each creature destroyed this way": what the effect before destroyed.
                     if (System.Text.RegularExpressions.Regex.IsMatch(e.Per, @"destroyed this way$")) n *= lastDestroyed;
+                    else if (e.Per is "even result" or "odd result")
+                    {
+                        // Attempted Murder: one for each die that came up even (or odd).
+                        int times = lastRolls.Count(r => r % 2 == 0 == (e.Per == "even result"));
+                        if (times == 0) { Write($"No {e.Per}s: {e.Text.Replace("~", name)} doesn't happen."); continue; }
+                        n *= times;
+                    }
                     else if (Stars.Phrase(e.Per, seat, Seats) is int times)
                     {
                         n *= times;
@@ -1686,6 +1734,13 @@ namespace BreakersOfE.Playtest
                         // On the token just made: "Create a 0/0 Ooze token. Put X +1/+1 counters on it".
                         string kind = e.What[..^5];
                         var onTokens = lastMade.Where(o => seat.Find(o.Id) != null && seat.ZoneOf(o) == Zone.Battlefield).ToList();
+                        // "Put X +1/+1 counters on it, where X is two plus …" (Slime Against Humanity): X counted now.
+                        if (n <= 0 && Regex.Match(e.Text, @", where X is (.+)$", RegexOptions.IgnoreCase) is { Success: true } xIs &&
+                            Stars.Count(xIs.Groups[1].Value.Replace("~", name), seat, Seats) is int counted)
+                        {
+                            n = counted;
+                            Write($"{name}: X is {n}.");
+                        }
                         if (n <= 0 || onTokens.Count == 0) { Write($"For you to do: {e.Text.Replace("~", name)}."); break; }
                         foreach (var o in onTokens) AddCounters(o, kind, n);
                         break;
@@ -2177,8 +2232,9 @@ namespace BreakersOfE.Playtest
                         if (seat.Find(c.Id) is { } self2 && seat.ZoneOf(self2) != Zone.Library) { Move(self2, Zone.Library); Shuffle(seat); }
                         break;
                     case EffectKind.ExileGraveyards:
+                        // "Any number of target players' graveyards": -3 is both (all of them).
                         foreach (var s in Seats.Where(s => e.What != "others" || s != seat)
-                                               .Where(s => e.On != EffectOn.Player || (target == -1 || Seats.Count == 1 ? s == seat : s != seat)))
+                                               .Where(s => e.On != EffectOn.Player || target == -3 || (target == -1 || Seats.Count == 1 ? s == seat : s != seat)))
                             foreach (var dead in s.Graveyard.Where(o => e.What != "creature" || Abilities.Fits(o, "creature")).ToList()) Move(dead, Zone.Exile);
                         break;
                     case EffectKind.Untap: foreach (var g in each.GroupBy(o => o.Seat).ToList()) SetTapped(Seats[g.Key], g, false); break;
@@ -2289,7 +2345,17 @@ namespace BreakersOfE.Playtest
                         int sides = Math.Max(2, n), dice = e.What == "x" ? x : int.TryParse(e.What, out int k) ? k : 1;
                         if (dice <= 0) { Write($"{e.Text.Replace("~", name)}: no dice to roll (X is {Math.Max(0, dice)})."); break; }
                         var rolls = Enumerable.Range(0, Math.Min(dice, 100)).Select(_ => RandomNumberGenerator.GetInt32(sides) + 1).ToList();
+                        lastRolls = rolls;
                         Write($"{seat.Name} rolled {rolls.Count} {sides}-sided {(rolls.Count == 1 ? "die" : "dice")}: {string.Join(", ", rolls)} (total {rolls.Sum()}).");
+                        break;
+                    }
+                    case EffectKind.Villainous:
+                    {
+                        // "… faces a villainous choice — A, or B": the one whose creature was shuffled in (or the opponent) picks.
+                        int who = _lastShuffledOwner >= 0 && _lastShuffledOwner < Seats.Count && _lastShuffledOwner != seat.Index ? _lastShuffledOwner
+                                : Others(seat).FirstOrDefault()?.Index ?? seat.Index;
+                        Write($"{Seats[who].Name} faces a villainous choice: {e.What.Replace("||", ", or ")}.");
+                        left.Add(new AbilityFollowUp(e.Kind, 1, e.Text, Seat: who, What: e.What));
                         break;
                     }
                     case EffectKind.Die:
@@ -2401,8 +2467,8 @@ namespace BreakersOfE.Playtest
                                 if (!copy.TempKeywords.Contains("Haste")) copy.TempKeywords.Add("Haste");
                                 if (e.What.Contains('|'))
                                 {
-                                    seat.AtNextEndStep.Add($"Sacrifice the token copy of {on.ShownName} ({name})");
-                                    Write($"The copy of {on.ShownName} has haste; at the end step, sacrifice it (the log will remind you).");
+                                    _endStepActions.Add((copy.Id, "sacrifice", name));                    // done at the end step (it's not a choice)
+                                    Write($"The copy of {on.ShownName} has haste; at the beginning of the next end step it's sacrificed.");
                                 }
                                 else Write($"The copy of {on.ShownName} has haste.");
                             }
@@ -2417,9 +2483,21 @@ namespace BreakersOfE.Playtest
                         break;
                     }
                     case EffectKind.AtNextEndStep:
+                    {
+                        // "Destroy that creature at the beginning of the next end step" (Blood Frenzy): done then, on the creature picked.
+                        var endVerb = Regex.Match(e.Text, @"^(?:At the beginning of the next end step, )?(sacrifice|exile|destroy) (that creature|target creature|~)\b", RegexOptions.IgnoreCase);
+                        GameCard? endOn = !endVerb.Success ? null : endVerb.Groups[2].Value == "~" ? seat.Find(c.Id) : picked;
+                        if (endOn != null && Seats[endOn.Seat].ZoneOf(endOn) == Zone.Battlefield)
+                        {
+                            string verb = endVerb.Groups[1].Value.ToLowerInvariant();
+                            _endStepActions.Add((endOn.Id, verb, name));
+                            Write($"At the beginning of the next end step: {verb} {endOn.ShownName}.");
+                            break;
+                        }
                         seat.AtNextEndStep.Add(e.Text.Replace("~", name) + $" ({name})");
                         Write($"At the next end step: {e.Text.Replace("~", name)} (the log will remind you).");
                         break;
+                    }
                     case EffectKind.Energy:
                         seat.Energy += n;
                         Write($"{seat.Name} {seat.Has} {seat.Energy} energy.");
@@ -2504,6 +2582,14 @@ namespace BreakersOfE.Playtest
                     {
                         // "Add {U}{U}": straight into the pool (shown by your life); anything else is yours to add.
                         var fixedMana = Regex.Match(e.Text, @"^Add ((?:\{[WUBRGC]\})+)\.?$", RegexOptions.IgnoreCase);
+                        // "Add {B} or {G} for each permanent destroyed this way" (Culling Ritual): how many counted; which colors are asked.
+                        var orEach = Regex.Match(e.Text, @"^Add \{([WUBRGC])\} or \{([WUBRGC])\} for each ", RegexOptions.IgnoreCase);
+                        if (orEach.Success && e.Per.Length > 0)
+                        {
+                            if (n <= 0) { Write($"{name}: no mana (nothing counted)."); break; }
+                            left.Add(new AbilityFollowUp(e.Kind, n, e.Text, Seat: seat.Index, What: "or:" + orEach.Groups[1].Value.ToUpperInvariant() + orEach.Groups[2].Value.ToUpperInvariant()));
+                            break;
+                        }
                         if (!fixedMana.Success) { left.Add(new AbilityFollowUp(e.Kind, n, e.Text)); break; }
                         foreach (Match sym in Regex.Matches(fixedMana.Groups[1].Value, @"\{([WUBRGC])\}", RegexOptions.IgnoreCase))
                         {
@@ -3585,6 +3671,37 @@ namespace BreakersOfE.Playtest
         }
 
         /// <summary>A line in the log that isn't a move (a combo spotted, a reminder): no Undo step.</summary>
+        /// <summary>
+        /// The villainous choice made (This Is How It Ends): "They lose 5 life" is done; "they shuffle another creature they own
+        /// into their library" shuffles <paramref name="pickedId"/> in. Anything else is written down for the player to do.
+        /// </summary>
+        public void FaceChoice(int seatIndex, string option, int pickedId = 0)
+        {
+            if (seatIndex < 0 || seatIndex >= Seats.Count) return;
+            var who = Seats[seatIndex];
+            Remember($"Villainous choice: {option}");
+            _batch++;
+            try
+            {
+                Write($"{who.Name} chose: {option}.");
+                var lose = Regex.Match(option, @"^(?:they|you) lose (\w+) life$", RegexOptions.IgnoreCase);
+                if (lose.Success && Abilities.Number(lose.Groups[1].Value) is int k && k > 0) ChangeLife(who, -k);
+                else if (Regex.IsMatch(option, @"^(?:they|you) shuffles? another creature (?:they|you) own into (?:their|your) library$", RegexOptions.IgnoreCase))
+                {
+                    if (FindAny(pickedId) is { } pick && Seats[pick.Seat].ZoneOf(pick) == Zone.Battlefield)
+                    {
+                        var owner = Seats[pick.OwnerSeat >= 0 ? pick.OwnerSeat : pick.Seat];
+                        Move(pick, Zone.Library); Shuffle(owner);
+                    }
+                    else Write("No other creature to shuffle in.");
+                }
+                else Write($"For {who.Name} to do: {option}.");
+                CheckDeaths();
+            }
+            finally { _batch--; }
+            Done();
+        }
+
         public void Note(string line)
         {
             Write(line);

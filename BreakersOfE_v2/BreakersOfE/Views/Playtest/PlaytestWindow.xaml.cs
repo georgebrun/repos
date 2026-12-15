@@ -56,7 +56,7 @@ namespace BreakersOfE.Views.Playtest
             _layouts = PlaytestDecks.Layouts(deck);
             _loyalties = PlaytestDecks.Loyalties(deck);
             ManaSources.Register(PlaytestDecks.Produced(deck));
-            WindowTitleBar.Title = $"Playtest — {deck.Name}";
+            WindowTitleBar.Title = $"Playtest — {deck.Name} (work in progress)";
             DeckText.Text = deck.Name;
             PreviewKeyDown += Window_PreviewKeyDown;
             PreviewMouseMove += Window_PreviewMouseMove;
@@ -849,5 +849,8 @@ namespace BreakersOfE.Views.Playtest
 
         /// <summary>The live card with this id (cards are copied by Undo, so look them up by id).</summary>
         private GameCard? Find(int id) => id == 0 || _game.Seats.Count == 0 ? null : Me.Find(id);
+
+        /// <summary>✕ on the work-in-progress note: hidden until the table is opened again.</summary>
+        private void PreviewNotice_Close(object sender, RoutedEventArgs e) => PreviewNotice.Visibility = Visibility.Collapsed;
     }
 }

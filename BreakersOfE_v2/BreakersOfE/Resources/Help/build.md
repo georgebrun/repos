@@ -4,10 +4,15 @@
 **Deck type** at the top: **Commander (100 cards)** or **60-card (Constructed)**. Each keeps its own guide numbers. Switching clears locks and excludes (they were for the other kind of deck).
 
 ## What you tell it
-- **What can I build?…**: your commanders and the partner pairs you own (Partner, Friends forever, a Background …), best first, by how much of a deck your free cards already make for them: free spells in their colors, how far those go toward the guide, and (when EDHREC's page for the commander is saved) how many of its 100 most-played cards you have free. **Build This One** picks it (both commanders for a pair). Tick **Include commanders whose copies are in a deck** to see those too.
+- **What can I build?…**: your commanders and the partner pairs you own (Partner, Friends forever, a Background …), best first, by how much of a deck your free cards already make for them: free spells in their colors, how far those go toward the guide, and (when EDHREC's page for the commander is saved) how many of its 100 most-played cards you have free. The picked commander's picture shows on the right (both, for a pair), from your own copy when you have one; double-click it for the larger card window. **Build This One** picks it (both commanders for a pair). Tick **Include commanders whose copies are in a deck** to see those too.
 - **Commander**: type to search. The list is A→Z and says which are free, yours but in use, or not owned.
 - **Second commander** (shown when the commander can have one): Partner, Partner with, Friends forever, Choose a Background, or Doctor's companion. Only cards that can pair with the first are listed. **✕** for none. Both commanders' colors count.
-- **Bracket**: 1 Exhibition to 5 cEDH (default 3). It keeps to the bracket: Game Changers (none in 1–2, up to 3 in 3), no mass land denial or chained extra turns below 4, and no two-card infinite combos below 4.
+- **Bracket** (the Commander Brackets of December 14, 2026): 1 Exhibition, 2 Battlecruiser, 3 Clash, 4 High-Power, 5 Unlimited (default 3). It keeps to the bracket:
+  - **Game Changers**: none in 1–2; up to 3 in Clash, none of them **Permanent Fast Mana** (Ancient Tomb, Chrome Mox, Gaea's Cradle, Gemstone Caverns, Grim Monolith, Lion's Eye Diamond, Mana Vault, Mishra's Workshop, Mox Amber, Mox Diamond, Mox Opal, Serra's Sanctum); up to 6 in High-Power, at most 3 of them fast mana; any in Unlimited.
+  - **Two-card combos**: none below High-Power.
+  - **Extra turns**: about one, never chained, below High-Power.
+  - **Mass land denial**: Unlimited only.
+  Which cards are Game Changers (and banned) comes from Scryfall: run **Update Database** after Wizards changes the lists.
 - **Cards to use**:
   - **Only my collection's free copies** (default): nothing to buy. Copies a deck or the Trade Binder already uses aren't touched.
   - **My collection + cards to get**: also cards you don't own, up to **Spend up to $** in all. They go on the Want List when you accept.
@@ -43,7 +48,7 @@ It picks from what EDHREC says this commander's decks play, the commander's own 
 ## Guided Build
 **Guided Build…** builds it step by step: one step per guide line (Ramp, Card draw …), then **The deck's plan**. Each step lists the best options for that job with the reason for each, with what you've chosen so far already counted. The top ones are ticked to start; tick and untick what you like, then **Next** (**Back** to change an earlier step).
 - Cards chosen in another step that do this job count toward it too.
-- It won't let you go over the bracket's Game Changers or the deck's spell slots.
+- It won't let you go over the bracket's Game Changers (or its Permanent Fast Mana ones) or the deck's spell slots.
 - **Finish — fill the rest** (any step): your choices are locked and the builder fills the rest, lands included.
 
 ## Change it
