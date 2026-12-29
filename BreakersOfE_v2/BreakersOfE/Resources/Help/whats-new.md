@@ -1,5 +1,13 @@
-# What's New in 2.2.0
-> The playtest table (a work in progress), the Commander Brackets of December 14, 2026, and the commander's picture in What can I build?; 2.1.4's two-sided tokens, one row each; 2.1.3's phone lists by Dropbox; 2.1.2's phone lists; 2.1.1's two-sided tokens; and 2.1.0's deck builder.
+# What's New in 2.2.1
+> 2.2.1's fixes (card pictures from Scryfall's new links, page titles, the card window on the Edit pages, the gallery's arrow keys); 2.2.0's playtest table (a work in progress), the Commander Brackets of December 14, 2026, and the commander's picture in What can I build?; 2.1.4's two-sided tokens, one row each; 2.1.3's phone lists by Dropbox; 2.1.2's phone lists; 2.1.1's two-sided tokens; and 2.1.0's deck builder.
+
+## 2.2.1: Fixes
+- **Card pictures:** Scryfall is moving its pictures to a new format and ends most of its old ones on January 1, 2027. BoE now reads Scryfall's new picture links. Run **Update Database** once after installing so your card list has them; pictures you already have stay.
+- **Page titles:** a long title (a set with a long name) no longer covers the buttons. When it doesn't fit beside them, it goes on its own line above them, whole. On the Edit deck page, the deck table is titled **Deck**: the deck picker above it already names the deck.
+- **The card window on the Edit pages:** double-click the picture in the side panel, as in View mode. Double-click again to close it.
+- **The side panel on the Edit pages** follows a click on a card that's already selected in the other table (the panel showed the other table's card before).
+- **Gallery keys:** ← → move one card, ↑ ↓ one row, Home and End to the first and last card, Page Up and Page Down a screenful; the side panel follows. Shift extends the selection on the Edit pages.
+- BoE names itself to the sites it reads (Scryfall, EDHREC, GitHub, Wizards) with its real version number.
 
 ## 2.2.0: Playtest table (work in progress)
 - **▶ Playtest** on a deck (Edit → Decks, or View → Decks) opens a table to play the deck by yourself, or against another of your decks: draw, mulligan, play lands and spells, pay mana, attack and block, tokens, counters, and Undo for any move. See [[playtest]].

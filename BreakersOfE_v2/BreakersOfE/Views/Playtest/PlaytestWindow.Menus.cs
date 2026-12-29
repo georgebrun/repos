@@ -63,10 +63,24 @@ namespace BreakersOfE.Views.Playtest
                     if (c.IsCreatureNow && Keywords.IsSick(c, _game.Turn, Keywords.For(c, Me, _game.Seats, _game.ActiveSeat)))
                         m.Items.Add(Item("Remove Summoning Sickness", () => _game.RemoveSickness(c)));
                     if (ManaMenu(c) is { } mana) m.Items.Add(mana);
-                    if (AbilitiesHere(c).Count > 3 && AbilitiesMenu(c) is { } abilities) m.Items.Add(abilities);   // three or fewer: at the top already
+                    if (AbilitiesHere(c) is { Count: > 3 } many && !many.All(x => x.Kind == AbilityKind.Loyalty) && AbilitiesMenu(c) is { } abilities)
+                        m.Items.Add(abilities);                                  // three or fewer (or a planeswalker's): at the top already
                     if (c.HasBack) m.Items.Add(Item("Turn Over", () => _game.TurnOver(c), "T"));
                     if (c.CanFlip) m.Items.Add(Item(c.Flipped ? "Flip Back" : "Flip", () => _game.Flip(c), "F"));
-                    m.Items.Add(Item(c.FaceDown ? "Turn Face Up" : "Turn Face Down", () => _game.SetFaceDown(c, !c.FaceDown)));
+                    if (c.FaceDown)
+                    {
+                        // Only with morph, megamorph or disguise (for that cost), or a creature card (manifest, cloak); else greyed out.
+                        var up = Item(c.FaceUpCost is { } upCost ? $"Turn Face Up ({upCost})" : "Turn Face Up", () => TurnFaceUp(c), enabled: c.FaceUpCost != null);
+                        up.ToolTip = c.FaceUpCost != null ? "Its cost is paid in the pay window (turning a card face up doesn't use the stack)"
+                                                          : "It can't be turned face up: it has no morph, megamorph or disguise cost and isn't a creature card.";
+                        ToolTipService.SetShowOnDisabled(up, true);
+                        m.Items.Add(up);
+                    }
+                    else m.Items.Add(Item("Turn Face Down", () => _game.SetFaceDown(c, true)));
+                    if (MainCounter(c) == "Loyalty")
+                        m.Items.Add(Sub("Loyalty", Item("Loyalty +1", () => _game.AddCounters(c, "Loyalty", 1), "+"),
+                                                   Item("Loyalty −1", () => _game.AddCounters(c, "Loyalty", -1), "−"),
+                                                   Item("Set Loyalty…", () => SetLoyalty(c))));
                     if (c.AttachedTo != 0)
                         m.Items.Add(Item($"Unattach (from {Find(c.AttachedTo)?.ShownName ?? "its card"})", () => _game.Unattach(c, c.X + 0.05, c.Y)));
                     else
@@ -97,6 +111,10 @@ namespace BreakersOfE.Views.Playtest
                 case Zone.Command:
                     m.Items.Add(Item($"Cast (tax +{Me.CommanderTax(c)})", () => PlayCard(c), "Enter"));
                     m.Items.Add(Item("Put in Hand", () => _game.Move(c, Zone.Hand)));
+                    break;
+                case Zone.Stack when c.IsAbilityItem:
+                    m.Items.Add(Item("Resolve", () => MainAction(c), "Enter"));
+                    m.Items.Add(Item("Counter (it's gone; its costs stay paid)", () => _game.RemoveAbilityItem(c)));
                     break;
                 case Zone.Stack:
                     m.Items.Add(Item("Resolve", () => MainAction(c), "Enter"));
@@ -142,6 +160,16 @@ namespace BreakersOfE.Views.Playtest
             return mi;
         }
 
+        /// <summary>Type the loyalty it should have now (one step, not one menu trip per point).</summary>
+        private void SetLoyalty(GameCard c)
+        {
+            int has = c.Counters.GetValueOrDefault("Loyalty");
+            string? typed = TextPromptDialog.Ask(this, $"Set loyalty: {c.ShownName}", $"Loyalty now (it has {has}):", has.ToString());
+            if (typed == null) return;
+            if (!int.TryParse(typed.Trim(), out int want) || want < 0) { _game.Note($"\"{typed.Trim()}\" isn't a loyalty number: nothing changed."); return; }
+            if (want != has) _game.AddCounters(c, "Loyalty", want - has);
+        }
+
         private static readonly string[] CommonCounters = { "+1/+1", "-1/-1", "Loyalty" };
 
         /// <summary>The counter + and − mean for this card: loyalty on a planeswalker that isn't a creature, else +1/+1.</summary>
@@ -155,7 +183,8 @@ namespace BreakersOfE.Views.Playtest
             bool walker = MainCounter(c) == "Loyalty";
             var common = walker ? new[] { "Loyalty" }
                        : c.TypeNow.Contains("Planeswalker", StringComparison.OrdinalIgnoreCase) ? CommonCounters
-                       : new[] { "+1/+1", "-1/-1" };
+                       : c.IsCreatureNow ? new[] { "+1/+1", "-1/-1" }
+                       : Array.Empty<string>();                                // a land or artifact: no +1/+1 (Other Counter… for the rest)
             foreach (var kind in common.Concat(c.Counters.Keys.Where(k => !common.Contains(k, StringComparer.OrdinalIgnoreCase))))
             {
                 int has = c.Counters.GetValueOrDefault(kind);
@@ -238,6 +267,8 @@ namespace BreakersOfE.Views.Playtest
                 new ZoneBrowserWindow(this, _game, Me, zone, topOnly, c => Picture(c), c => PlayCard(c), c => { _hoverId = c.Id; ShowInPanel(c); })
                 {
                     AbilityMenu = AbilitiesMenu,                   // a graveyard card's "Exile ~ from your graveyard:", a hand card's cycling
+                    // "Battlefield": put there as it is (searching for a card that goes onto the battlefield), not cast.
+                    PutOnBattlefield = c => { var at = SpotFor(c); _game.Move(c, Zone.Battlefield, Place.Top, at.X, at.Y); },   // a basic land onto its pile; anything else the next free spot in its lane, on its owner's side
                 }.Show();
                 return;
             }
@@ -246,6 +277,7 @@ namespace BreakersOfE.Views.Playtest
                                   c => { if (zone != Zone.Hand) _game.Move(c, Zone.Battlefield, Place.Top, 0.3, 0.1); }, c => ShowInPanel(c))   // their hand: to look at
             {
                 Whose = seat.Whose,
+                LookOnly = zone is Zone.Graveyard or Zone.Exile or Zone.Hand,   // the other player's: to look through (newest on top), not to move
             }.Show();
         }
 
@@ -285,7 +317,15 @@ namespace BreakersOfE.Views.Playtest
         {
             _quietTurn = true;                                  // if the table turns back, it doesn't cover
             _game.Undo();
-            if (_discardDown > 0)
+            // "You lose the game" (an upkeep cost not paid) taken back: that question and the rest of the upkeep are asked again.
+            if (_upkeepAfterUndo is { } left && !_game.Seats.Any(s => s.Lost))
+            {
+                _upkeepAfterUndo = null;
+                _game.UpkeepDue.Clear();
+                _game.UpkeepDue.AddRange(left);
+                Dispatcher.BeginInvoke(new Action(AskUpkeep), System.Windows.Threading.DispatcherPriority.Background);
+            }
+            if (_discardDown > 0 && _discardWhy.Length == 0)             // the end-of-turn discard, not one an effect asked for
             {
                 _discardDown = S.MaxHandSize > 0 && !Me.NoMaxHandSize ? Math.Max(0, Me.Hand.Count - S.MaxHandSize) : 0;   // an emblem may say there's none
                 Render();
@@ -295,6 +335,30 @@ namespace BreakersOfE.Views.Playtest
         private void BtnShuffle_Click(object sender, RoutedEventArgs e) => _game.Shuffle(Me);
         private void BtnUntapAll_Click(object sender, RoutedEventArgs e) => _game.UntapAll(Me);
         private void BtnPassTurn_Click(object sender, RoutedEventArgs e) => NextTurn();
+
+        /// <summary>
+        /// Turn a face-down permanent face up: its morph (megamorph, disguise) cost, or a manifested creature's mana cost, is paid
+        /// in the pay window first (a special action: no stack). Paying and turning it up: one Undo.
+        /// </summary>
+        private void TurnFaceUp(GameCard c)
+        {
+            string cost = c.FaceUpCost is { } fc ? string.Concat(System.Text.RegularExpressions.Regex.Matches(fc, @"\{[^}]+\}").Select(m => m.Value)) : "";
+            int mark = _game.UndoMark;
+            if (cost.Length > 0 && S.AskToPay && S.TapForMana)
+            {
+                var (sources, unusable) = PaySources(null, c.Id);
+                var pay = new ManaPayDialog(this, c, false, 0, new Dictionary<string, int>(Me.Mana), sources, cost, "Turn it face up", unusable: unusable);
+                pay.ShowDialog();
+                if (pay.Result == ManaPayDialog.Outcome.Cancel) return;
+                if (pay.Result == ManaPayDialog.Outcome.Pay && !_game.PayMana(Me, cost, pay.Taps, $"turning {c.ShownName} face up"))
+                {
+                    _game.Undo();                                                // short: nothing spent, it stays face down
+                    return;
+                }
+            }
+            _game.SetFaceDown(c, false);
+            _game.JoinUndoSince(mark);
+        }
         private void BtnKeep_Click(object sender, RoutedEventArgs e)
         {
             if (_spread != null && _pick is { } p && Find(p.CardId) is { } c) { FinishSpread(c); return; }     // Done: those are all the targets
@@ -305,6 +369,10 @@ namespace BreakersOfE.Views.Playtest
         private void NextTurn()
         {
             EnsureActiveView();
+            // Something still on the stack (an ability, a spell): the turn can't end until it resolves. Asked, not blocked.
+            int onStack = _game.Seats.Sum(s => s.Stack.Count);
+            if (onStack > 0 && System.Windows.MessageBox.Show(this, $"{onStack} thing{(onStack == 1 ? " is" : "s are")} still on the stack (resolve {(onStack == 1 ? "it" : "them")} with R).\n\nEnd the turn anyway?",
+                    "Next Turn", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             if (!Me.Kept) _game.Keep(Me);                    // playing on means the hand is kept
             AfterCleanup(() =>
             {

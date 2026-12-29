@@ -42,8 +42,16 @@ namespace BreakersOfE.Views.Playtest
         private void CancelPick()
         {
             if (_pick == null) return;
+            bool ability = _pick.Value.Kind == PickKind.Ability;
             _pick = null;
             _pendingAbility = null;
+            // Stopped while picking an ability's target: the mana tapped for it in the pay window is taken back (untapped, out of the pool).
+            if (ability && _payMark >= 0)
+            {
+                while (_game.UndoMark > _payMark && _game.Undo()) { }
+                _game.Note("Not activated: the mana tapped for it is back.");
+            }
+            _payMark = -1;
             _firstTarget = 0;
             _spread = null;
             Render();
@@ -286,6 +294,7 @@ namespace BreakersOfE.Views.Playtest
             BtnKeep.Visibility = BtnMulligan.Visibility = Visibility.Collapsed;
             BtnSkipDiscard.Visibility = Visibility.Visible;
             BtnSkipDiscard.Content = "Cancel";
+            BtnSkipDiscard.ToolTip = "Stop choosing";
             var pa = _pendingAbility;
             bool two = p.Kind == PickKind.Ability && pa?.Ability.NeedsTwoTargets == true;
             bool fights = two && pa!.Value.Ability.Effects.Any(e => e.Kind == EffectKind.Fight && e.What == "fight");

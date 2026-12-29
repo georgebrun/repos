@@ -32,10 +32,13 @@ namespace BreakersOfE.Playtest
     public sealed class GameCard
     {
         public int Id { get; init; }
-        public DeckCard Card { get; init; } = null!;
+        public DeckCard Card { get; set; } = null!;
+
+        /// <summary>Entered as a copy of another permanent (Clone): its own card, put back as it leaves the battlefield; null otherwise.</summary>
+        public DeckCard? CopiedFrom { get; set; }
 
         /// <summary>Scryfall's layout: "normal", "transform", "modal_dfc", "flip", "meld", "double_faced_token" …</summary>
-        public string Layout { get; init; } = "";
+        public string Layout { get; set; } = "";
 
         public int Seat { get; set; }          // the player it sits with (its controller; see OwnerSeat)
         public bool IsToken { get; init; }
@@ -114,6 +117,51 @@ namespace BreakersOfE.Playtest
 
         /// <summary>The X given in the pay window as it was cast (0: none): its effects use it, so it isn't asked again.</summary>
         public int ChosenX { get; set; }
+
+        /// <summary>"Gift …" (Dawn's Truce): promised (true) or not (false) as it was cast; null: not asked yet (asked as it resolves).</summary>
+        public bool? GiftPromised { get; set; }
+
+        /// <summary>Where it was cast from (on the stack): rebound only works for a spell cast from the hand.</summary>
+        public Zone? CastFrom { get; set; }
+
+        /// <summary>"Becomes the color(s) of your choice" (Cerulean Wisps): the new colors until it leaves ("" = as printed).</summary>
+        public string ColorNow { get; set; } = "";
+
+        /// <summary>Exiled "until end of turn you may play it" (Chandra's +2): playable this turn only, then stays in exile.</summary>
+        public int PlayableTurn { get; set; }
+
+        /// <summary>An activated ability waiting on the stack (not a card): the card it's from (its id). 0 = a real card.</summary>
+        public int AbilityOf { get; set; }
+        public bool IsAbilityItem => AbilityOf != 0;
+
+        /// <summary>A token copy made "except it isn't legendary" (Quantum Misalignment): shows a Not legendary pill.</summary>
+        public bool NotLegendary { get; set; }
+
+        /// <summary>A spell whose additional costs (discard a card, sacrifice …) were paid as it was cast: not asked again as it resolves.</summary>
+        public bool CostsPaid { get; set; }
+        /// <summary>The power and toughness of what was sacrificed to cast it ("X is the sacrificed creature's power").</summary>
+        public int SacPower { get; set; }
+        public int SacToughness { get; set; }
+
+        /// <summary>
+        /// A face-down permanent can be turned face up: it has morph, megamorph or disguise (for that cost), or it's a creature card
+        /// (manifest, cloak: for its mana cost). Null when it can't (Obscuring Aether turned face down: an enchantment, no morph).
+        /// </summary>
+        public string? FaceUpCost
+        {
+            get
+            {
+                if (!FaceDown) return null;
+                var m = System.Text.RegularExpressions.Regex.Match(Card.OracleText ?? "", @"(?m)^(Morph|Megamorph|Disguise)\s*((?:\{[^}]+\})+|—[^(\n]+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (m.Success) return $"{m.Groups[1].Value} {m.Groups[2].Value.Trim()}";
+                if (FaceType(0).Contains("Creature", StringComparison.OrdinalIgnoreCase)) return $"its mana cost {Card.ManaCost}".Trim();
+                return null;
+            }
+        }
+
+        /// <summary>"Loses all abilities until end of turn" (Humble): its abilities are greyed out until the turn ends.</summary>
+        public bool LostAbilities => TempKeywords.Contains(LostAll);
+        public const string LostAll = "Lost all abilities";
 
         /// <summary>Its owner, when another player controls it (Gix's free cards); -1: the player it sits with owns it.</summary>
         public int OwnerSeat { get; set; } = -1;
@@ -204,6 +252,12 @@ namespace BreakersOfE.Playtest
             Animated = "";
             NoSickness = false;
             Counters.Clear();
+            ChosenX = 0;
+            GiftPromised = null;
+            CastFrom = null;
+            CostsPaid = false;
+            SacPower = SacToughness = 0;
+            ColorNow = "";
         }
 
         /// <summary>The rules text of the face that's up.</summary>
@@ -258,17 +312,17 @@ namespace BreakersOfE.Playtest
         public string Animated { get; set; } = "";
 
         /// <summary>The type line now: as printed, plus "Creature — Elemental" while it's been made a creature.</summary>
-        public string TypeNow => Animated.Length == 0 ? FaceType(BackUp ? 1 : 0)
+        public string TypeNow => FaceDown ? "Creature" : Animated.Length == 0 ? FaceType(BackUp ? 1 : 0)
             : FaceType(BackUp ? 1 : 0) + " Creature" + (Animated.Split('|') is { Length: > 1 } ap && ap[1].Length > 0 ? " — " + ap[1] : "");
 
         private int? AnimatedPart(int i) =>
             Animated.Length > 0 && Animated.Split('|')[0].Split('/') is { Length: 2 } pt && int.TryParse(pt[i], out int v) ? v : null;
 
         /// <summary>Toughness now, with +1/+1 and -1/-1 counters and until-end-of-turn changes (a printed * as the table counted it; null when it couldn't).</summary>
-        public int? ToughnessNow => (AnimatedPart(1) ?? Printed(Card.Toughness) ?? WithStar(Card.Toughness, StarToughness)) is int n ? n + CounterBoost(1) + ToughnessMod + AttachedToughness : null;
+        public int? ToughnessNow => FaceDown ? 2 + CounterBoost(1) + ToughnessMod + AttachedToughness : (AnimatedPart(1) ?? Printed(Card.Toughness) ?? WithStar(Card.Toughness, StarToughness)) is int n ? n + CounterBoost(1) + ToughnessMod + AttachedToughness : null;
 
         /// <summary>Power now, the same way.</summary>
-        public int? PowerNow => (AnimatedPart(0) ?? Printed(Card.Power) ?? WithStar(Card.Power, StarPower)) is int n ? n + CounterBoost(0) + PowerMod + AttachedPower : null;
+        public int? PowerNow => FaceDown ? 2 + CounterBoost(0) + PowerMod + AttachedPower : (AnimatedPart(0) ?? Printed(Card.Power) ?? WithStar(Card.Power, StarPower)) is int n ? n + CounterBoost(0) + PowerMod + AttachedPower : null;
 
         /// <summary>What its Auras and Equipment give it ("Enchanted creature gets +1/+1", a Monster Role), counted by the table.</summary>
         public int AttachedPower { get; set; }
@@ -344,13 +398,13 @@ namespace BreakersOfE.Playtest
 
         public GameCard Clone() => new()
         {
-            Id = Id, Card = Card, Layout = Layout, Seat = Seat, IsToken = IsToken, IsCommander = IsCommander, Loyalty = Loyalty,
+            Id = Id, Card = Card, CopiedFrom = CopiedFrom, Layout = Layout, Seat = Seat, IsToken = IsToken, IsCommander = IsCommander, Loyalty = Loyalty,
             PowerMod = PowerMod, ToughnessMod = ToughnessMod, EnteredTurn = EnteredTurn,
             TempKeywords = new List<string>(TempKeywords), LoyaltyUsedTurn = LoyaltyUsedTurn,
             StarPower = StarPower, StarToughness = StarToughness,
             Attacking = Attacking, AttackTarget = AttackTarget, Blocking = Blocking, BlockOrder = BlockOrder, ExileIfDies = ExileIfDies, DealtCombat = DealtCombat,
             Tapped = Tapped, BackUp = BackUp, FaceDown = FaceDown, Flipped = Flipped, Damage = Damage, StackOrder = StackOrder,
-            AttachedTo = AttachedTo, MergedInto = MergedInto, PendingTarget = PendingTarget, PendingMutate = PendingMutate, PendingOnTop = PendingOnTop, PendingTapped = PendingTapped, ChosenX = ChosenX, Animated = Animated, OwnerSeat = OwnerSeat, NoSickness = NoSickness, AttachedPower = AttachedPower, AttachedToughness = AttachedToughness,
+            AttachedTo = AttachedTo, MergedInto = MergedInto, PendingTarget = PendingTarget, PendingMutate = PendingMutate, PendingOnTop = PendingOnTop, PendingTapped = PendingTapped, ChosenX = ChosenX, GiftPromised = GiftPromised, CastFrom = CastFrom, AbilityOf = AbilityOf, NotLegendary = NotLegendary, CostsPaid = CostsPaid, SacPower = SacPower, SacToughness = SacToughness, ColorNow = ColorNow, PlayableTurn = PlayableTurn, Animated = Animated, OwnerSeat = OwnerSeat, NoSickness = NoSickness, AttachedPower = AttachedPower, AttachedToughness = AttachedToughness,
             Counters = new Dictionary<string, int>(Counters, StringComparer.OrdinalIgnoreCase),
             X = X, Y = Y,
         };

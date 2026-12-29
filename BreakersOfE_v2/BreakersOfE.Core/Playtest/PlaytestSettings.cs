@@ -22,6 +22,15 @@ namespace BreakersOfE.Playtest
     /// The playtest table's own settings (the ⚙ button on the table), kept
     /// apart from BoE's: Tabletop\PlaytestSettings.json in the data folder.
     /// </summary>
+    /// <summary>A spell whose cost can't be paid (the pay window short): the rules, or a table's house rule.</summary>
+    public enum CantPayCast
+    {
+        /// <summary>The rules (an illegal action is reversed): it isn't cast; it stays in the hand and nothing is tapped.</summary>
+        NotCast,
+        /// <summary>House rule: what was tapped is spent and the spell goes to the graveyard (as if countered).</summary>
+        ToGraveyard,
+    }
+
     /// <summary>Two players: who takes the first turn.</summary>
     public enum FirstPlayer
     {
@@ -118,6 +127,9 @@ namespace BreakersOfE.Playtest
 
         /// <summary>Playing a card with a mana cost asks what to tap for it (a suggestion ticked; Skip plays it unpaid).</summary>
         public bool AskToPay { get; set; } = true;
+
+        /// <summary>When the pay window is short: the rules (Pay greyed out; Cancel leaves it in the hand) or the house rule (Pay spends it and the spell goes to the graveyard).</summary>
+        public CantPayCast CantPay { get; set; } = CantPayCast.NotCast;
 
         /// <summary>
         /// Test log (while abilities are being tested): the log also says how each ability was read, and each game's

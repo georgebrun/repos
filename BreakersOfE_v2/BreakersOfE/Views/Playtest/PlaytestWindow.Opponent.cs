@@ -301,7 +301,7 @@ namespace BreakersOfE.Views.Playtest
             var sp = new StackPanel();
             FrameworkElement pic = top == null ? EmptySlot(w, h) : hidden ? SleeveVisual(w, h) : CardVisual(top, w, h);
             pic.HorizontalAlignment = HorizontalAlignment.Center;
-            if (top != null && !hidden) HookOpp(pic, top);
+            if (top != null && !hidden) HookOpp(pic, top, pile: true);
             sp.Children.Add(pic);
             sp.Children.Add(new TextBlock { Text = label, Style = (Style)FindResource("PileName"), FontSize = 9 });
             var box = new Border { Style = (Style)FindResource("PileBox"), Margin = new Thickness(0, 0, 0, 6), Padding = new Thickness(4, 3, 4, 3), Child = sp };
@@ -309,9 +309,10 @@ namespace BreakersOfE.Views.Playtest
             {
                 box.Cursor = Cursors.Hand;
                 box.ToolTip = library != null ? "Their library: look at the top, search, mill …" : "Click to look through it";
-                box.MouseLeftButtonUp += (_, ev) =>
+                // Preview: the click opens it even on the top card's picture (which grows under the mouse to read).
+                box.PreviewMouseLeftButtonUp += (_, ev) =>
                 {
-                    if (_pick != null || ev.Handled) return;                 // picking a target: the click was for that
+                    if (ev.Handled) return;                                  // (a pile isn't a target: it opens even while one is being picked)
                     ev.Handled = true;
                     if (library != null) ShowOppLibraryMenu(library, box); else open!();
                 };
@@ -321,7 +322,7 @@ namespace BreakersOfE.Views.Playtest
 
         // ── Their cards under the mouse ──────────────────────────────────
         /// <summary>Their card grows under the mouse like yours (to read it); your keys and drags stay with your own cards.</summary>
-        private void HookOpp(FrameworkElement v, GameCard c)
+        private void HookOpp(FrameworkElement v, GameCard c, bool pile = false)
         {
             int id = c.Id;
             _oppVisuals[id] = v;
@@ -333,7 +334,7 @@ namespace BreakersOfE.Views.Playtest
             // Their card as a target: click it while an ability waits for one. A double-click shows it big.
             v.MouseLeftButtonDown += (_, ev) =>
             {
-                if (_pick is { } p && p.Kind == PickKind.Ability)
+                if (_pick is { } p && p.Kind == PickKind.Ability && !pile)
                 {
                     ev.Handled = true;
                     if (Opp?.Find(id) is { } picked) CompletePick(picked);

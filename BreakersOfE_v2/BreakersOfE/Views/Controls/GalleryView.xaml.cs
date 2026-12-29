@@ -71,6 +71,9 @@ namespace BreakersOfE.Views.Controls
         public GalleryView()
         {
             InitializeComponent();
+            // Arrow keys move the selection tile by tile (row by row up and down), like the grid (GitHub issue #6).
+            GalleryList.PreviewKeyDown += GalleryList_PreviewKeyDown;
+            GalleryList.FocusVisualStyle = null;              // no focus box around the whole gallery: the tile shows where you are
 
             // App-wide download counter: listen only while on screen.
             Loaded += (_, _) =>
@@ -248,6 +251,39 @@ namespace BreakersOfE.Views.Controls
             // Also fires during InitializeComponent: guard until ready.
             if (GalleryList == null || _ordered.Count == 0) return;
             RebuildRows(keepPosition: true);
+        }
+
+        /// <summary>
+        /// ← → one tile, ↑ ↓ one row, Home / End the first and last card, Page Up / Down a screenful: the card there becomes the selected
+        /// one (Shift: from the last clicked card, on Edit pages), and its row scrolls into view.
+        /// </summary>
+        private void GalleryList_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+        {
+            if (_ordered.Count == 0) return;
+            int perRow = Math.Max(1, _perRow);
+            int screen = _rowHeight > 0 ? Math.Max(1, (int)(GalleryList.ActualHeight / _rowHeight)) * perRow : perRow;
+            int at = _selected.Count > 0 ? _ordered.IndexOf(_selected[^1]) : -1;
+            int to = e.Key switch
+            {
+                System.Windows.Input.Key.Left => at - 1,
+                System.Windows.Input.Key.Right => at + 1,
+                System.Windows.Input.Key.Up => at - perRow,
+                System.Windows.Input.Key.Down => at < 0 ? 0 : at + perRow,
+                System.Windows.Input.Key.Home => 0,
+                System.Windows.Input.Key.End => _ordered.Count - 1,
+                System.Windows.Input.Key.PageUp => at - screen,
+                System.Windows.Input.Key.PageDown => at < 0 ? 0 : at + screen,
+                _ => int.MinValue,
+            };
+            if (to == int.MinValue) return;                    // not a moving key: left for the page (Enter, Delete …)
+            e.Handled = true;
+            if (at < 0) to = 0;
+            to = Math.Clamp(to, 0, _ordered.Count - 1);
+            if (to == at) return;
+            var card = _ordered[to].Card;
+            var keys = System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Shift;
+            CardClicked?.Invoke(card, keys);
+            ScrollToCard(card, toTop: false);
         }
 
         // ── Tiles ───────────────────────────────────────────────────────

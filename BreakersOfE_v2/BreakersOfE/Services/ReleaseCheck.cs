@@ -39,7 +39,7 @@ namespace BreakersOfE.Services
         public static async Task<Release> GetLatestAsync()
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-            http.DefaultRequestHeaders.Add("User-Agent", "BreakersOfE");
+            http.DefaultRequestHeaders.Add("User-Agent", BreakersOfE.Services.AppInfo.UserAgent);
             http.DefaultRequestHeaders.Add("Accept", "application/vnd.github+json");
             string json = await http.GetStringAsync(LatestUrl);
 

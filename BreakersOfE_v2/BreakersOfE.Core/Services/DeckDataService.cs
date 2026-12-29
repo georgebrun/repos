@@ -61,7 +61,7 @@ namespace BreakersOfE.Services
         {
             var h = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
             // Both sites ask callers to name themselves.
-            h.DefaultRequestHeaders.Add("User-Agent", "BreakersOfE/2.1 (+https://github.com/georgebrun/repos)");
+            h.DefaultRequestHeaders.Add("User-Agent", AppInfo.UserAgent);
             h.DefaultRequestHeaders.Add("Accept", "application/json;q=0.9,*/*;q=0.8");
             return h;
         });

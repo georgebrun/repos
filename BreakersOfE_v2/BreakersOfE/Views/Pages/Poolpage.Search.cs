@@ -22,18 +22,23 @@ namespace BreakersOfE.Views.Pages
         // ══════════════════════════════════════════════════════════════════
         private System.Windows.Threading.DispatcherTimer? _searchTimer;
         private List<string> _searchNames = new();
+        /// <summary>Each row's printed name of its own (Scryfall flavor_name), "" for most: Search finds a card by either name.</summary>
+        private List<string> _searchPrinted = new();
 
         private void RebuildSearchIndex()
         {
             _searchNames.Clear();
+            _searchPrinted.Clear();
             if (PoolGrid.Items.Count == 0) return;
-            System.Reflection.PropertyInfo? namePi = null;
+            System.Reflection.PropertyInfo? namePi = null, sidPi = null;
             for (int i = 0; i < PoolGrid.Items.Count; i++)
             {
                 var item = PoolGrid.Items[i];
-                if (item == null) { _searchNames.Add(""); continue; }
+                if (item == null) { _searchNames.Add(""); _searchPrinted.Add(""); continue; }
                 namePi ??= item.GetType().GetProperty("Name");
+                sidPi ??= item.GetType().GetProperty("ScryfallId");
                 _searchNames.Add(namePi?.GetValue(item) as string ?? "");
+                _searchPrinted.Add(BreakersOfE.Services.PrintedNames.For(sidPi?.GetValue(item) as string));
             }
         }
 
@@ -95,7 +100,8 @@ namespace BreakersOfE.Views.Pages
                 // Use cached names — no reflection per keystroke
                 for (int i = 0; i < _searchNames.Count; i++)
                 {
-                    if (_searchNames[i].StartsWith(text, StringComparison.OrdinalIgnoreCase))
+                    if (_searchNames[i].StartsWith(text, StringComparison.OrdinalIgnoreCase) ||
+                        i < _searchPrinted.Count && _searchPrinted[i].StartsWith(text, StringComparison.OrdinalIgnoreCase))
                         _searchMatchIndices.Add(i);
                 }
             }

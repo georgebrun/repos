@@ -45,17 +45,30 @@ namespace BreakersOfE.Views
         public static int FirstSide(object card) => HasBack(card) || Services.TokenPairing.IsPair(card) ? 0 : -1;
 
         /// <summary>One side (0 = front, 1 = back) or the whole card (-1).</summary>
+        /// <summary>
+        /// "Printed as “Battle at the Big Bridge”" for a printing with a name of its own (Scryfall flavor_name), at the top of the
+        /// flavor text; "" for one printed with its own name.
+        /// </summary>
+        public static string PrintedAs(object card)
+        {
+            string printed = Services.PrintedNames.For(Get(card, "ScryfallId"));
+            return printed.Length == 0 ? "" : $"Printed as “{printed}” (this printing's own name; the card is {Get(card, "Name")}).";
+        }
+
+        private static string WithPrinted(object card, string flavor) =>
+            PrintedAs(card) is { Length: > 0 } p ? (flavor.Length > 0 ? p + "\n\n" + flavor : p) : flavor;
+
         public static FaceInfo Face(object card, int side)
         {
             if (side < 0)
                 return new FaceInfo(Get(card, "Name"), Get(card, "TypeLine"), Get(card, "ManaCost"),
-                                    Stats(card), Get(card, "OracleText"), Get(card, "FlavorText"));
+                                    Stats(card), Get(card, "OracleText"), WithPrinted(card, Get(card, "FlavorText")));
 
             string Part(string prop) => Models.CardFaces.Side(Models.CardFaces.Sides(Get(card, prop)), side);
             string Text(string prop) => Models.CardFaces.Side(Models.CardFaces.TextSides(Get(card, prop)), side);
             string name = Part("Name");
             return new FaceInfo(name.Length > 0 ? name : Get(card, "Name"), Part("TypeLine"), Part("ManaCost"),
-                                Stats(card, side), Text("OracleText"), Text("FlavorText"));
+                                Stats(card, side), Text("OracleText"), WithPrinted(card, Text("FlavorText")));
         }
 
         /// <summary>

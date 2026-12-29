@@ -8,8 +8,14 @@ namespace BreakersOfE.Playtest
     /// <summary>One way to tap a card for mana: "G", "CC", "WB"; what it costs besides tapping; and what else happens.</summary>
     public sealed record ManaOption(string Mana, string Cost = "", bool Sacrifice = false, int Damage = 0, string Counter = "")
     {
+        /// <summary>"convoke" / "improvise": a creature or artifact tapped to help pay for a spell (not a mana ability: no extras).</summary>
+        public string Help { get; init; } = "";
+
+        /// <summary>A mana ability with no {T} in its cost ("Sacrifice this token: Add {C}": Eldrazi Spawn): summoning sickness doesn't matter and the card doesn't tap.</summary>
+        public bool NoTap { get; init; }
+
         /// <summary>"Add {U}{B} · pay {1} · 1 damage · sacrifice" (· remove a depletion counter).</summary>
-        public string Label =>
+        public string Label => Help.Length > 0 ? $"{char.ToUpperInvariant(Help[0])}{Help[1..]}: pays " + (Mana == "C" ? "{1}" : ManaSources.Symbols(Mana)) :
             "Add " + ManaSources.Symbols(Mana) +
             (Cost.Length > 0 ? " · pay " + Cost : "") +
             (Counter.Length > 0 ? $" · remove a {Counter.ToLowerInvariant()} counter" : "") +
@@ -89,7 +95,7 @@ namespace BreakersOfE.Playtest
         public static List<ManaOption> Of(GameCard c, Seat owner, IEnumerable<Seat> seats)
         {
             var result = new List<ManaOption>();
-            if (c.FaceDown) return result;
+            if (c.FaceDown || c.LostAbilities) return result;          // Humble: its mana abilities are gone too
             var around = Around(owner, seats).ToList();
             var auras = owner.Battlefield.Where(o => o.AttachedTo == c.Id).ToList();
             var lines = new List<string>(c.ShownText.Replace("\r", "").Split('\n'));
@@ -174,8 +180,9 @@ namespace BreakersOfE.Playtest
                     if ((becomes == null && Regex.IsMatch(type, $@"\b{t}\b", RegexOptions.IgnoreCase)) || alsoTypes.Contains(t, StringComparer.OrdinalIgnoreCase))
                         Add(result, new ManaOption(m));
             }
-            // Nothing read from the text, but Scryfall knows: each color it makes.
-            if (result.Count == 0 && produced.Length > 0 && becomes == null)
+            // Nothing read from the text, but Scryfall knows: each color it makes. Not for a planeswalker: its "Add …" is a
+            // loyalty ability (Chandra, Flameshaper's +2; The Aetherspark's −10), never a mana ability to tap for.
+            if (result.Count == 0 && produced.Length > 0 && becomes == null && !IsWalker(c))
                 foreach (char ch in produced) Add(result, new ManaOption(ch.ToString()));
 
             // City of Brass: "Whenever City of Brass becomes tapped, it deals 1 damage to you."
@@ -187,6 +194,12 @@ namespace BreakersOfE.Playtest
                 result = result.Select(o => o with { Mana = new string(produces[0], o.Mana.Length) }).Distinct().ToList();
             return result;
         }
+
+        /// <summary>A planeswalker (The Aetherspark is an artifact planeswalker too).</summary>
+        private static bool IsWalker(GameCard c) => c.TypeNow.Contains("Planeswalker", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>True when every way it makes mana needs it to tap (a summoning-sick creature can't use those).</summary>
+        public static bool NeedsTap(IEnumerable<ManaOption> options) => options.Any(o => !o.NoTap);
 
         private static void Add(List<ManaOption> list, ManaOption o)
         {
@@ -205,7 +218,9 @@ namespace BreakersOfE.Playtest
             int colon = line.IndexOf(':');
             if (colon < 0) return;
             string cost = line[..colon];
-            if (!cost.Contains("{T}")) return;
+            // "{T}: Add …", or a sacrifice with no tap ("Sacrifice this token: Add {C}": Eldrazi Spawn). Never a loyalty cost ("+2: Add {R}{R}{R}").
+            bool noTap = !cost.Contains("{T}");
+            if (noTap && !Regex.IsMatch(cost, @"^\s*Sacrifice (?:~|this \w+|it|Eldrazi \w+)\s*$", RegexOptions.IgnoreCase)) return;
             string effect = line[(colon + 1)..];
             int add = effect.IndexOf("Add ", StringComparison.OrdinalIgnoreCase);
             if (add < 0) return;
@@ -229,11 +244,11 @@ namespace BreakersOfE.Playtest
                 int n = Math.Max(1, Array.IndexOf(Numbers, any.Groups[1].Value.ToLowerInvariant()));
                 string colors = what.Contains("commander", StringComparison.OrdinalIgnoreCase) && identity.Length > 0 ? identity : "WUBRG";
                 foreach (char ch in colors)
-                    Add(result, new ManaOption(new string(ch, n), manaCost, sacrifice, damage, counterKind));
+                    Add(result, new ManaOption(new string(ch, n), manaCost, sacrifice, damage, counterKind) { NoTap = noTap });
                 return;
             }
             foreach (var piece in Pieces.Split(what))
-                Add(result, new ManaOption(string.Concat(Sym.Matches(piece).Select(x => x.Groups[1].Value)), manaCost, sacrifice, damage, counterKind));
+                Add(result, new ManaOption(string.Concat(Sym.Matches(piece).Select(x => x.Groups[1].Value)), manaCost, sacrifice, damage, counterKind) { NoTap = noTap });
         }
 
         /// <summary>What comes on top of tapping this card for mana, from the battlefield and its Auras.</summary>

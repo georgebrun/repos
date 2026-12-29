@@ -28,7 +28,7 @@ namespace BreakersOfE.Views.Playtest
         internal IReadOnlyList<int> Picked => _picked;
 
         internal CardPickWindow(Window owner, string title, string prompt, IReadOnlyList<GameCard> cards, int min, int max, string orderNote = "",
-                                Func<GameCard, string>? caption = null, Func<GameCard, (string Section, string Part)>? groupOf = null)
+                                Func<GameCard, string>? caption = null, Func<GameCard, (string Section, string Part)>? groupOf = null, bool must = false)
         {
             _min = Math.Max(0, Math.Min(min, cards.Count));
             _max = Math.Max(_min, Math.Min(max, cards.Count));
@@ -61,7 +61,13 @@ namespace BreakersOfE.Views.Playtest
             _ok.Click += (_, _) => { DialogResult = true; };
             cancel.Click += (_, _) => { _picked.Clear(); DialogResult = false; };
             right.Children.Add(_ok);
-            right.Children.Add(cancel);
+            // A must ("discards three cards", the rules say so): no Cancel, and the window stays until the picks are made.
+            if (!must) right.Children.Add(cancel);
+            else
+            {
+                cancel.IsCancel = false;
+                Closing += (_, e) => { if (DialogResult != true) e.Cancel = true; };
+            }
             DockPanel.SetDock(right, Dock.Right);
             buttons.Children.Add(right);
             buttons.Children.Add(_count);

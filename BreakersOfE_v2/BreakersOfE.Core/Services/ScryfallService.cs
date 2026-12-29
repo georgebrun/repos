@@ -129,7 +129,7 @@ namespace BreakersOfE.Services
         {
             _http = new HttpClient();
             _http.DefaultRequestHeaders.Clear();
-            _http.DefaultRequestHeaders.Add("User-Agent", "BreakersOfE/1.0");
+            _http.DefaultRequestHeaders.Add("User-Agent", AppInfo.UserAgent);   // the real version (GitHub issue #1)
             _http.DefaultRequestHeaders.Add("Accept",
                 "application/json;q=0.9,*/*;q=0.8");
             _http.Timeout = TimeSpan.FromMinutes(30);
@@ -1150,7 +1150,20 @@ namespace BreakersOfE.Services
         {
             var made = ParsePoolCard<PoolCard>(c);
             made.ProducedMana = GetStringArray(c, "produced_mana");
+            made.FlavorName = FlavorNameOf(c);
             return made;
+        }
+
+        /// <summary>
+        /// The name printed on a printing that isn't the card's own (Scryfall "flavor_name"; a two-faced card's per face,
+        /// "A // B"); "" when it's printed with its own name.
+        /// </summary>
+        private static string FlavorNameOf(JsonElement c)
+        {
+            string top = GetString(c, "flavor_name");
+            if (top.Length > 0) return top;
+            var sides = Sides(c).Select(f => GetString(f, "flavor_name")).ToList();
+            return sides.Any(s => s.Length > 0) ? string.Join(" // ", sides.Where(s => s.Length > 0)) : string.Empty;
         }
 
         /// <summary>A full card (Cards, the online pool, Oversized).</summary>
@@ -1178,7 +1191,7 @@ namespace BreakersOfE.Services
                 CollectorNumber = GetString(c, "collector_number"),
                 Rarity = GetString(c, "rarity"),
                 Artist = GetString(c, "artist"),
-                ImageSmallUrl = GetImageUri(c, "small"),
+                ImageSmallUrl = GetImageUri(c, "normal"),
                 ImageNormalUrl = GetImageUri(c, "normal"),
                 ImageBackUrl = GetBackFaceImageUri(c, "normal"),
                 Layout = GetString(c, "layout"),
@@ -1221,7 +1234,7 @@ namespace BreakersOfE.Services
             CollectorNumber = GetString(c, "collector_number"),
             Rarity = GetString(c, "rarity"),
             Artist = GetString(c, "artist"),
-            ImageSmallUrl = GetImageUri(c, "small"),
+            ImageSmallUrl = GetImageUri(c, "normal"),
             ImageNormalUrl = GetImageUri(c, "normal"),
             Layout = GetString(c, "layout"),
             ImageStatus = GetString(c, "image_status"),
@@ -1246,7 +1259,7 @@ namespace BreakersOfE.Services
             CollectorNumber = GetString(c, "collector_number"),
             Rarity = GetString(c, "rarity"),
             Artist = GetString(c, "artist"),
-            ImageSmallUrl = GetImageUri(c, "small"),
+            ImageSmallUrl = GetImageUri(c, "normal"),
             ImageNormalUrl = GetImageUri(c, "normal"),
             Layout = GetString(c, "layout"),
             IsFoil = HasFinish(c, "foil"),
@@ -1270,7 +1283,7 @@ namespace BreakersOfE.Services
             CollectorNumber = GetString(c, "collector_number"),
             Rarity = GetString(c, "rarity"),
             Artist = GetString(c, "artist"),
-            ImageSmallUrl = GetImageUri(c, "small"),
+            ImageSmallUrl = GetImageUri(c, "normal"),
             ImageNormalUrl = GetImageUri(c, "normal"),
             Layout = GetString(c, "layout"),
             IsFoil = HasFinish(c, "foil"),
@@ -1294,7 +1307,7 @@ namespace BreakersOfE.Services
             CollectorNumber = GetString(c, "collector_number"),
             Rarity = GetString(c, "rarity"),
             Artist = GetString(c, "artist"),
-            ImageSmallUrl = GetImageUri(c, "small"),
+            ImageSmallUrl = GetImageUri(c, "normal"),
             ImageNormalUrl = GetImageUri(c, "normal"),
             Layout = GetString(c, "layout"),
             IsFoil = HasFinish(c, "foil"),
@@ -1320,7 +1333,7 @@ namespace BreakersOfE.Services
             CollectorNumber = GetString(c, "collector_number"),
             Rarity = GetString(c, "rarity"),
             Artist = GetString(c, "artist"),
-            ImageSmallUrl = GetImageUri(c, "small"),
+            ImageSmallUrl = GetImageUri(c, "normal"),
             ImageNormalUrl = GetImageUri(c, "normal"),
             Layout = GetString(c, "layout"),
             IsFoil = HasFinish(c, "foil"),
@@ -1343,7 +1356,7 @@ namespace BreakersOfE.Services
             CollectorNumber = GetString(c, "collector_number"),
             Rarity = GetString(c, "rarity"),
             Artist = GetString(c, "artist"),
-            ImageSmallUrl = GetImageUri(c, "small"),
+            ImageSmallUrl = GetImageUri(c, "normal"),
             ImageNormalUrl = GetImageUri(c, "normal"),
             Layout = GetString(c, "layout"),
             IsFoil = HasFinish(c, "foil"),
@@ -1371,7 +1384,7 @@ namespace BreakersOfE.Services
             ManaValue = GetDouble(c, "cmc"),
             ColorIdentity = GetStringArray(c, "color_identity"),
             Colors = GetStringArray(c, "colors"),
-            ImageSmallUrl = GetImageUri(c, "small"),
+            ImageSmallUrl = GetImageUri(c, "normal"),
             ImageNormalUrl = GetImageUri(c, "normal"),
             Layout = GetString(c, "layout"),
             IsFoil = HasFinish(c, "foil"),
@@ -1624,19 +1637,31 @@ namespace BreakersOfE.Services
             return string.Empty;
         }
 
+        /// <summary>
+        /// The image_uris keys to try for a size, newest first. Scryfall moved to WebP on 2026-10-14 and ends most JPEGs on 2027-01-01:
+        /// the medium JPEG stays, under the new key "jpeg" (the same picture "normal" was). BoE shows JPEGs (Windows may not read WebP),
+        /// so "normal" means "jpeg", then the old "normal" (GitHub issue #7).
+        /// </summary>
+        public static string[] ImageKeys(string size) => size == "normal" ? new[] { "jpeg", "normal" } : new[] { size };
+
+        private static string? FirstKey(JsonElement uris, string size)
+        {
+            foreach (var key in ImageKeys(size))
+                if (uris.TryGetProperty(key, out var uri) && uri.GetString() is { Length: > 0 } u) return u;
+            return null;
+        }
+
         private static string GetImageUri(JsonElement el, string size)
         {
-            if (el.TryGetProperty("image_uris", out var uris) &&
-                uris.TryGetProperty(size, out var uri))
-                return uri.GetString() ?? string.Empty;
+            if (el.TryGetProperty("image_uris", out var uris) && FirstKey(uris, size) is { } own)
+                return own;
 
             if (el.TryGetProperty("card_faces", out var faces))
             {
                 foreach (var face in faces.EnumerateArray())
                 {
-                    if (face.TryGetProperty("image_uris", out var fu) &&
-                        fu.TryGetProperty(size, out var furi))
-                        return furi.GetString() ?? string.Empty;
+                    if (face.TryGetProperty("image_uris", out var fu) && FirstKey(fu, size) is { } front)
+                        return front;
                     break;
                 }
             }
@@ -1652,10 +1677,8 @@ namespace BreakersOfE.Services
                 int idx = 0;
                 foreach (var face in faces.EnumerateArray())
                 {
-                    if (idx == 1 &&
-                        face.TryGetProperty("image_uris", out var fu) &&
-                        fu.TryGetProperty(size, out var furi))
-                        return furi.GetString() ?? string.Empty;
+                    if (idx == 1 && face.TryGetProperty("image_uris", out var fu) && FirstKey(fu, size) is { } back)
+                        return back;
                     idx++;
                 }
             }

@@ -11,6 +11,12 @@ namespace BreakersOfE.Playtest
         Draw, GainLife, LoseLife, OpponentsLoseLife, Counters, Pump, GainKeywords, Mill, Scry, Surveil, LookTop, Search,
         Token, Damage, Tap, Untap, ToHand, Sacrifice, Exile, Destroy, Transform, Proliferate, Shuffle, Discard, Mana, Attach,
         Regenerate, ExileTop, Coin, Die, AtNextEndStep, Energy, DiscardHand, Monstrosity, Adapt, SetCounter,
+        /// <summary>Not printed: what's left of a card's effects, waiting for a choice before it (the table's own follow-up).</summary>
+        Continue,
+        /// <summary>"Target opponent skips their next two turns": no untap, upkeep or draw for them; the turn passes on.</summary>
+        SkipTurns,
+        /// <summary>"Target creature becomes blue until end of turn" (Cerulean Wisps): <see cref="Effect.What"/> is the color(s).</summary>
+        BecomeColor,
         /// <summary>"Destroy all creatures", "Exile all artifacts and enchantments", "Return all … to their owners' hands": <see cref="Effect.What"/> is which.</summary>
         DestroyAll, ExileAll, BounceAll,
         /// <summary>"Untap all creatures you control" (<see cref="Effect.What"/>: which).</summary>
@@ -209,6 +215,10 @@ namespace BreakersOfE.Playtest
         public string Text { get; init; } = "";
         public string CostText { get; init; } = "";
         public string EffectText { get; init; } = "";
+        /// <summary>The table's own: the rest of a card's effects after a choice was answered (no costs, no new resolve).</summary>
+        public bool Continued { get; init; }
+        /// <summary>A triggered ability the table carries out ("When ~ enters, …" with Do it): it goes on the stack too, with no cost.</summary>
+        public bool Triggered { get; init; }
         /// <summary>The ability word or name in front ("Channel", "Exhaust", "Boast"), when there is one.</summary>
         public string Word { get; init; } = "";
 
@@ -273,7 +283,10 @@ namespace BreakersOfE.Playtest
         public string Escalate { get; set; } = "";
 
         /// <summary>Asks for X (in the cost or the effect).</summary>
-        public bool HasX => ManaCost.Contains("{X}") || LoyaltyX || LifeX || RemoveCount < 0 || Effects.Any(e => e.N < 0 || e.What == "multi:-1");
+        /// (Not "where X is the number of coins that came up heads", Ral's −7: the coins say.)
+        public bool HasX => ManaCost.Contains("{X}") || LoyaltyX || LifeX || RemoveCount < 0 ||
+                            Effects.Any(e => (e.N < 0 && e.What != "heads" && !(e.Kind == EffectKind.SkipTurns && Effects.Any(f => f.Kind == EffectKind.Coin))) ||
+                                             e.What == "multi:-1");
 
         /// <summary>Needs a permanent (or a player) picked.</summary>
         public bool NeedsTarget => Effects.Any(e => e.On is EffectOn.Target or EffectOn.AnyTarget);
@@ -290,8 +303,27 @@ namespace BreakersOfE.Playtest
         public string? TargetMismatch(GameCard t, Effect e, int sourceSeat, IReadOnlyList<Seat> seats, int activeSeat)
         {
             if (e.Kind == EffectKind.Fight) return null;                  // two targets in one sentence: not checked
+            // Face down: a nameless colorless 2/2 creature with no types or text (its name stays hidden here too).
+            if (t.FaceDown)
+            {
+                var fd = System.Text.RegularExpressions.Regex.Match(e.Text, @"\btarget ((?:[\w-]+ )*?)(creature|permanent|artifact|enchantment|land|planeswalker|battle)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (!fd.Success) return null;
+                string adj = fd.Groups[1].Value.ToLowerInvariant();
+                bool kindOk = fd.Groups[2].Value.ToLowerInvariant() is "creature" or "permanent" ||
+                              System.Text.RegularExpressions.Regex.IsMatch(e.Text, @"\btarget [\w ,]*\bor (?:[\w-]+ )*?(creature|permanent)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (!kindOk) return $"A face-down card is a 2/2 creature, not {AOrAn(fd.Groups[2].Value.ToLowerInvariant())}";
+                if (System.Text.RegularExpressions.Regex.IsMatch(adj, @"\b(white|blue|black|red|green|multicolored)\b")) return "A face-down card is colorless";
+                return null;
+            }
             var tm = System.Text.RegularExpressions.Regex.Match(e.Text, @"\btarget ((?:(?:non)?[\w-]+ )*?(?:creature|permanent|artifact|enchantment|land|planeswalker|battle)s?(?: or (?:planeswalker|battle|creature|artifact|enchantment))*)((?: (?:you control|you don't control|an opponent controls|with (?:power|toughness|mana value) \w+ or (?:greater|less)|with flying|without flying))*)(.?)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            if (!tm.Success || tm.Groups[3].Value == ",") return null;   // "target artifact, enchantment, or land": a list the table doesn't check
+            // "target artifact, enchantment, or land" (a list): any one of them will do.
+            var list = System.Text.RegularExpressions.Regex.Match(e.Text, @"\btarget ((?:(?:non)?[\w-]+, )+(?:and/)?or (?:non)?[\w-]+?)s?\b(?! card)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (list.Success)
+            {
+                var kindsOf = System.Text.RegularExpressions.Regex.Split(list.Groups[1].Value, @",\s*(?:and/or\s+|or\s+)?|\s+(?:and/)?or\s+").Select(w => w.Trim()).Where(w => w.Length > 0).ToList();
+                return kindsOf.Any(k => Abilities.Fits(t, k)) ? null : $"{t.ShownName} isn't {AOrAn(string.Join(", ", kindsOf.Take(kindsOf.Count - 1)) + ", or " + kindsOf[^1])}";
+            }
+            if (!tm.Success || tm.Groups[3].Value == ",") return null;
             string kinds = tm.Groups[1].Value, rest = tm.Groups[2].Value;
             var why = new List<string>();
             // Adjectives first (not types): tapped, attacking, colors are left alone.
@@ -299,9 +331,17 @@ namespace BreakersOfE.Playtest
             if (System.Text.RegularExpressions.Regex.IsMatch(kinds, @"\buntapped\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && t.Tapped) why.Add("untapped");
             if (System.Text.RegularExpressions.Regex.IsMatch(kinds, @"\battacking\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && !System.Text.RegularExpressions.Regex.IsMatch(kinds, @"\bblocking\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && !t.Attacking) why.Add("attacking");
             if (System.Text.RegularExpressions.Regex.IsMatch(kinds, @"\bblocking\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && !System.Text.RegularExpressions.Regex.IsMatch(kinds, @"\battacking\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && t.Blocking == 0) why.Add("blocking");
+            // "target attacking or blocking creature" (Blood Frenzy): one or the other.
+            if (System.Text.RegularExpressions.Regex.IsMatch(kinds, @"\battacking or blocking\b|\bblocking or attacking\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && !t.Attacking && t.Blocking == 0) why.Add("attacking or blocking");
+            kinds = System.Text.RegularExpressions.Regex.Replace(kinds, @"\b(attacking|blocking) or (attacking|blocking)\b", "$1", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             string typeWords = System.Text.RegularExpressions.Regex.Replace(kinds, @"\b(un)?tapped\b|\battacking\b|\bblocking\b|\b(non)?(white|blue|black|red|green|colorless|multicolored|monocolored)\b|\bor\b(?= creature)|\banother\b|\bother\b", " ", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             typeWords = System.Text.RegularExpressions.Regex.Replace(typeWords, @"\s+", " ").Trim();
-            if (typeWords.Length > 0 && !Abilities.Fits(t, System.Text.RegularExpressions.Regex.Replace(typeWords, @"s\b", ""))) why.Add(typeWords);
+            // "target artifact or enchantment" (Curious Farm Animals), "target creature or planeswalker": either one will do.
+            if (typeWords.Length > 0)
+            {
+                var either = System.Text.RegularExpressions.Regex.Split(typeWords, @"\s+or\s+").Select(w => System.Text.RegularExpressions.Regex.Replace(w.Trim(), @"s\b", "")).Where(w => w.Length > 0).ToList();
+                if (!either.Any(w => Abilities.Fits(t, w))) why.Add(typeWords);
+            }
             // Colors ("target nonblack creature", Vendetta; "target red permanent"): from its mana cost (a token's from its colors).
             foreach (System.Text.RegularExpressions.Match cm in System.Text.RegularExpressions.Regex.Matches(kinds, @"\b(non)?(white|blue|black|red|green|colorless|multicolored|monocolored)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
             {
@@ -331,8 +371,11 @@ namespace BreakersOfE.Playtest
             if (System.Text.RegularExpressions.Regex.IsMatch(rest, @"\bwithout flying\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && flies) why.Add("without flying");
             if (System.Text.RegularExpressions.Regex.IsMatch(rest, @"\byou control\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && !System.Text.RegularExpressions.Regex.IsMatch(rest, @"\byou don't control\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && t.Seat != sourceSeat) why.Add("one you control");
             if (System.Text.RegularExpressions.Regex.IsMatch(rest, @"\b(you don't control|an opponent controls)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && t.Seat == sourceSeat) why.Add("one you don't control");
-            return why.Count == 0 ? null : $"{t.ShownName} isn't {string.Join(", ", why.Select(w => w.StartsWith("one ") || w.StartsWith("with") ? w : (w.Contains(' ') && !w.StartsWith("power") && !w.StartsWith("tough") && !w.StartsWith("mana") ? "a " + w : w)))}";
+            return why.Count == 0 ? null : $"{t.ShownName} isn't {string.Join(", ", why.Select(w => w.StartsWith("one ") || w.StartsWith("with") ? w : (w.Contains(' ') && !w.StartsWith("power") && !w.StartsWith("tough") && !w.StartsWith("mana") || typeWords.Equals(w, StringComparison.OrdinalIgnoreCase) ? AOrAn(w) : w)))}";
         }
+
+        /// <summary>"an artifact or enchantment", "a creature".</summary>
+        private static string AOrAn(string w) => (w.Length > 0 && "aeiouAEIOU".Contains(w[0]) ? "an " : "a ") + w;
 
         /// <summary>Does it read anything about being kicked ("If ~ was kicked, …")? Then the table asks.</summary>
         public bool AsksKicked => Effects.Any(e => e.Cond is "kicked" or "unkicked");
@@ -381,6 +424,15 @@ namespace BreakersOfE.Playtest
         };
 
         /// <summary>"a" / "an" / "one" → 1, "three" → 3, "4" → 4, "X" → -1; null when it isn't a number.</summary>
+        /// <summary>"Any number of" → "any"; "Two" → "2"; "Up to three" → "upto3".</summary>
+        private static string PlayerCount(string words)
+        {
+            var w = words.Trim().ToLowerInvariant();
+            if (w.StartsWith("any")) return "any";
+            if (w.StartsWith("up to ")) return "upto" + (Number(w[6..]) ?? 2);
+            return (Number(w) ?? 2).ToString();
+        }
+
         public static int? Number(string s)
         {
             s = s.Trim().ToLowerInvariant();
@@ -1162,6 +1214,8 @@ namespace BreakersOfE.Playtest
         /// <summary>One sentence of an effect.</summary>
         public static Effect ReadEffect(string s)
         {
+            if (Regex.IsMatch(s, @"^Reveal the top card of your library and put it into your hand$", I)) return new(EffectKind.Draw, EffectOn.You, 1, What: "reveal", Text: s);
+
             // "If you win the flip, return ~ to its owner's hand": done only when the coin says so.
             var flip = Regex.Match(s, @"^If you (win|lose) the flip, (.+)$", I);
             if (flip.Success)
@@ -1472,7 +1526,12 @@ namespace BreakersOfE.Playtest
             if ((m = Regex.Match(s, $@"^Remove {Num} (\w+) counters? from ~$", I)).Success)
                 return new(EffectKind.Counters, EffectOn.Self, Number(m.Groups[1].Value) ?? 1, What: m.Groups[2].Value.ToLowerInvariant() + "|remove", Text: s);
             // "Destroy target creature. That creature's controller creates a 3/3 green Frog Lizard creature token" (Rapid Hybridization).
-            var theyMake = Regex.Match(s, @"^(?:That creature's|target creature's|Its|That permanent's) controller creates (.+)$", I);
+            var theyMake = Regex.Match(s, @"^(?:(?:That creature's|target creature's|Its|That permanent's) controller|That player) creates (.+)$", I);
+            // Sarkhan the Mad's 0: "Reveal the top card of your library and put it into your hand" (shown to the table), then the damage to himself.
+            if (Regex.IsMatch(s, @"^~ deals damage to (?:himself|herself|itself) equal to that card's mana value$", I)) return new(EffectKind.Damage, EffectOn.Self, What: "revealedmv", Text: s);
+            // Sarkhan the Mad's −4: "Each Dragon creature you control deals damage equal to its power to target player or planeswalker".
+            if ((m = Regex.Match(s, @"^Each (\w+) creature you control deals damage equal to its power to (?:target player or planeswalker|any target)$", I)).Success)
+                return new(EffectKind.Damage, EffectOn.AnyTarget, What: "eachpower:" + m.Groups[1].Value, Text: s);
             if (theyMake.Success && ReadEffect("Create " + theyMake.Groups[1].Value) is { Kind: EffectKind.Token } made)
                 return made with { On = EffectOn.Target, What = "controller", Text = s };
             if ((m = Regex.Match(s, @"^Return all ([\w ,]+?) cards from your graveyard to your hand$", I)).Success)
@@ -1480,7 +1539,7 @@ namespace BreakersOfE.Playtest
             if (Regex.IsMatch(s, @"^(?:Target creature's|target creature's) controller sacrifices it$", I)) return new(EffectKind.Sacrifice, EffectOn.Target, Text: s);
             if ((m = Regex.Match(s, $@"^Put {Num} (\S+) counters? on each creature$", I)).Success)
                 return new(EffectKind.Counters, EffectOn.EachCreature, Number(m.Groups[1].Value) ?? 1, What: m.Groups[2].Value, Text: s);
-            if (Regex.IsMatch(s, @"^Create a token that's a copy of target [^,.]+, except it isn't legendary$", I)) return new(EffectKind.CopyToken, EffectOn.Target, Text: s);
+            if (Regex.IsMatch(s, @"^Create a token that's a copy of target [^,.]+, except it isn't legendary$", I)) return new(EffectKind.CopyToken, EffectOn.Target, What: "notlegendary", Text: s);
             if ((m = Regex.Match(s, $@"^~ deals {Num} damage to each creature target (?:opponent|player) controls$", I)).Success)
                 return new(EffectKind.Damage, EffectOn.Opponents, Number(m.Groups[1].Value) ?? 1, What: "opponents:creatures", Text: s);
             if ((m = Regex.Match(s, $@"^~ deals {Num} damage to each creature and planeswalker (?:you don't control|your opponents control)$", I)).Success)
@@ -1502,9 +1561,19 @@ namespace BreakersOfE.Playtest
             if (Regex.IsMatch(s, @"^Creatures target player controls attack this turn if able$", I)) return new(EffectKind.MustAttack, EffectOn.Player, Text: s);
             if (Regex.IsMatch(s, @"^Put ~ into its owner's library third from the top$", I)) return new(EffectKind.ToLibraryTop, EffectOn.Self, 2, What: "beneath", Text: s);
             if (Regex.IsMatch(s, @"^Each creature deals damage to itself equal to its power$", I)) return new(EffectKind.Damage, EffectOn.EachCreature, What: "own power", Text: s);
-            if (Regex.IsMatch(s, @"^(?:Two|2) target players exchange life totals$", I)) return new(EffectKind.LoseLife, EffectOn.You, What: "exchange", Text: s);
+            if (Regex.IsMatch(s, @"^(?:Two|2) target players exchange life totals$", I)) return new(EffectKind.LoseLife, EffectOn.Player, What: "players:2|exchange", Text: s);
             if (Regex.IsMatch(s, @"^Draw cards equal to the number of cards in target opponent's hand$", I)) return new(EffectKind.Draw, EffectOn.You, What: "their hand", Text: s);
             if ((m = Regex.Match(s, @"^Destroy up to one (target .+)$", I)).Success && !s.Contains("graveyard")) return new(EffectKind.Destroy, EffectOn.Target, Text: s);
+            // "Any number of target players each discard a card" (Ral Zarek, Guest Lecturer): the players ticked; "Two target players each …".
+            if ((m = Regex.Match(s, $@"^(Any number of|Up to (?:two|three|four)|Two|Three) target players each discards? {Num} cards?$", I)).Success)
+                return new(EffectKind.Discard, EffectOn.Player, Number(m.Groups[2].Value) ?? 1, What: "players:" + PlayerCount(m.Groups[1].Value), Text: s);
+            // "Target opponent skips their next X turns, where X is the number of coins that came up heads" (Ral's −7),
+            // "Target player skips their next turn", "You skip your next two turns".
+            if ((m = Regex.Match(s, $@"^(Target opponent|Target player|You|Each opponent) skips? (?:their|your) next (?:{Num} )?turns?(, where X is the number of coins that came up heads)?$", I)).Success)
+                return new(EffectKind.SkipTurns, m.Groups[1].Value.StartsWith("You", StringComparison.OrdinalIgnoreCase) ? EffectOn.You
+                                               : m.Groups[1].Value.StartsWith("Each", StringComparison.OrdinalIgnoreCase) ? EffectOn.Opponents : EffectOn.Player,
+                           m.Groups[3].Success ? -1 : m.Groups[2].Success ? Number(m.Groups[2].Value) ?? 1 : 1,
+                           What: m.Groups[3].Success ? "heads" : m.Groups[1].Value.Equals("Target opponent", StringComparison.OrdinalIgnoreCase) ? "opponent" : "", Text: s);
             // "Target player discards two cards" (Bog Down), "Each opponent discards a card": that player picks them.
             if ((m = Regex.Match(s, $@"^(Target player|Target opponent|Each opponent) discards {Num} cards?$", I)).Success)
                 return new(EffectKind.Discard, m.Groups[1].Value.StartsWith("Each", StringComparison.OrdinalIgnoreCase) ? EffectOn.Opponents : EffectOn.Player,
@@ -1564,8 +1633,16 @@ namespace BreakersOfE.Playtest
             if (Regex.IsMatch(s, @"^Double the amount of each type of unspent mana you have$", I)) return new(EffectKind.Mana, EffectOn.You, What: "double", Text: s);
             if ((m = Regex.Match(s, @"^(Destroy|Exile) up to one (target [^,.]+)$", I)).Success && !s.Contains("graveyard"))
                 return new(m.Groups[1].Value.Equals("Destroy", StringComparison.OrdinalIgnoreCase) ? EffectKind.Destroy : EffectKind.Exile, EffectOn.Target, Text: s);
-            if ((m = Regex.Match(s, @"^(target [^,.]*?(?:permanent|artifact)[^,.]*?) gains? ([a-z ,]+?)$", I)).Success && Keywords.ListOf(m.Groups[2].Value).Any())
+            if ((m = Regex.Match(s, @"^(target [^,.]*?(?:permanent|artifact)[^,.]*?) gains? ([a-z ,]+?)(?: until end of turn)?$", I)).Success && Keywords.ListOf(m.Groups[2].Value).Any())
                 return new(EffectKind.GainKeywords, EffectOn.Target, What: string.Join(", ", Keywords.ListOf(m.Groups[2].Value)) + "|permanent", Text: s);
+            // Maze of Ith: "Prevent all combat damage that would be dealt to and dealt by that creature this turn": a pill, and combat skips it.
+            if (Regex.IsMatch(s, @"^Prevent all combat damage that would be dealt to and dealt by (that creature|target creature|it|~) this turn$", I))
+                return new(EffectKind.GainKeywords, s.Contains("~") ? EffectOn.Self : EffectOn.Target, What: "No combat damage", Text: s);
+            // Wall of Wonder: "~ can attack this turn as though it didn't have defender".
+            if (Regex.IsMatch(s, @"^(~|It) can attack this turn as though it didn't have defender$", I))
+                return new(EffectKind.GainKeywords, EffectOn.Self, What: "Can attack", Text: s);
+            if ((m = Regex.Match(s, @"^(target [^,.]+?|~) becomes? (white|blue|black|red|green|colorless)(?: and (white|blue|black|red|green))? until end of turn$", I)).Success)
+                return new(EffectKind.BecomeColor, OnOf(m.Groups[1].Value), What: m.Groups[2].Value.ToLowerInvariant() + (m.Groups[3].Success ? " and " + m.Groups[3].Value.ToLowerInvariant() : ""), Text: s);
             if (Regex.IsMatch(s, @"^Turn ~ face down$", I)) return new(EffectKind.FaceDown, EffectOn.Self, Text: s);
             if (Regex.IsMatch(s, @"^Put your commander into your hand from the command zone$", I)) return new(EffectKind.CommanderToHand, EffectOn.You, Text: s);
             if ((m = Regex.Match(s, $@"^Exile the top {Num} cards? of target (?:opponent|player)'s library$", I)).Success)
@@ -1773,7 +1850,7 @@ namespace BreakersOfE.Playtest
             @"^((It|~|target creature)('s| is) still a land|(It|~|target creature|They) can't be regenerated|You may choose new targets|You may choose the same mode|" +
             @"Put the rest (on the bottom|into your graveyard|back)|put them back in any order|Put (N|\w+) of them into your hand|You may reveal an? .+ from among them|" +
             @"You may put (an?|up to \w+) .+ from among them (into your hand|onto the battlefield)|After this (main )?phase, there is an additional|" +
-            @"Until (the )?end of (your next )?turn, you may play|You may play th|Spend this mana only|Prevent |Take an extra turn|" +
+            @"Until (the )?end of (your next )?turn, you may play|You may play th|Spend this mana only|Prevent (?!all combat damage that would be dealt to and dealt by)|Take an extra turn|" +
             @"You may put an? (\w+ )?(land|creature|artifact|permanent) card from your hand onto the battlefield|That creature gains haste|Copy target|Counter target (activated|triggered|ability|abilit)|" +
             @"If that spell is countered this way|If you search your library this way, shuffle|" +
             @"(Then )?that player shuffles|shuffles$|shuffle and put that card on top|Choose a (creature type|color|card name|nonland card name|basic land type|number)|" +
@@ -1786,7 +1863,7 @@ namespace BreakersOfE.Playtest
             @"The damage can't be prevented|Target unblocked attacking creature becomes blocked|If damage is prevented this way|For each \w+ damage prevented this way|You may exile a card from your graveyard$|Exile a card from your hand face down|The player to your right gains control|If you do, that player discards that card|Mayhem \{|" +
             @"Choose a card type$|(~|Target creature) gains banding|If that spell would be put into a graveyard|Gain control of|(Its|That creature|target creature|~|They|Those creatures) (doesn't|don't) untap during|" +
             @"The Ring tempts you|Venture into the dungeon|Learn$|Clash with an opponent|Cipher$|Escalate|Strive|You may pay \{.+\} to end this effect|X can't be 0|" +
-            @"You choose (a|an) .*card from it|Choose an opponent|(Target creature|target creature|~) blocks target creature this turn if able|~ can attack this turn as though|" +
+            @"You choose (a|an) .*card from it|Choose an opponent|(Target creature|target creature|~) blocks target creature this turn if able|" +
             @"You may play an additional land|Switch .* power and toughness|~ becomes the creature type|(Target|target) land( you control)? becomes the basic land type|" +
             @"The next time a source of your choice|If that spell would be put into your graveyard|~'re still lands|They're still lands|Exile that card$|" +
             @"You may cast (that card|the copy|it|the exiled card) without paying|You may cast the exiled card|When you next cast|~ becomes an artifact creature|Goad target|" +
@@ -1809,7 +1886,7 @@ namespace BreakersOfE.Playtest
             @"When that creature leaves the battlefield this turn, sacrifice ~|You control target player during that player's next turn|Repeat this process|" +
             @"You may cast target instant or sorcery card from your graveyard this turn|Choose odd or even|Tap any number of untapped creatures you control$|" +
             @"Put that card (into your hand|onto the battlefield under your control)$|" +
-            @"(Target creature|~) becomes (the color or colors of your choice|white|blue|black|red|green|colorless)( and \w+)? until end of turn|~ can't be blocked this turn except by|" +
+            @"(Target creature|~) becomes the color or colors of your choice until end of turn|~ can't be blocked this turn except by|" +
             @"You have no maximum hand size|You may cast spells this turn as though they had flash|A deck can have any number of cards named|Its activated abilities can't be activated|" +
             @"Score \w+ points? for your team|Reinforce \w+|You may repeat this process|Put (one|\w+) into your hand and the other into your graveyard|Put those cards onto the battlefield( tapped)?$|If ~ was kicked|X is the mana value of|Excess damage is dealt to|Any player may have ~ deal|" +
             @"Choose left or right|You and target spell's controller bid|In turn order, each player may top the high bid|The bidding ends|The high bidder loses|If you win the bidding|" +
@@ -2034,6 +2111,6 @@ namespace BreakersOfE.Playtest
         public static List<Ability> Of(GameCard c) =>
             c.FaceDown ? new List<Ability>()
                        : Read(c.ShownText, c.ShownName, c.FaceType(c.BackUp ? 1 : 0).Contains("Planeswalker", StringComparison.OrdinalIgnoreCase))
-                             .Where(a => !(a.Kind == AbilityKind.Activated && a.Effects.Count > 0 && a.Effects.All(e => e.Kind == EffectKind.Mana))).ToList();
+                             .Where(a => !(a.Kind == AbilityKind.Activated && a.Effects.Count > 0 && a.Effects.All(e => e.Kind == EffectKind.Mana && e.What != "double"))).ToList();   // Doubling Cube stays: it adds no mana of its own
     }
 }

@@ -100,6 +100,53 @@ namespace BreakersOfE.Playtest
         }
 
         /// <summary>The cost has an {X} in it (asked for when paying).</summary>
+        /// <summary>
+        /// Convoke and improvise for this spell: its own keyword, or a permanent of the caster's that gives it ("Creature spells you
+        /// cast have convoke", "Spells you cast have improvise").
+        /// </summary>
+        public static (bool Convoke, bool Improvise) Helpers(GameCard spell, Seat caster)
+        {
+            bool Own(string kw) => Regex.IsMatch(spell.ShownText ?? "", $@"(?im)^(?:[\w ]+, )*{kw}\b");
+            bool Given(string kw) => caster.Battlefield.Any(o => !o.FaceDown && o.MergedInto == 0 &&
+                Regex.Matches(o.ShownText ?? "", $@"\b(?:(\w+(?: \w+)?) )?spells you cast have {kw}\b", RegexOptions.IgnoreCase).Any(m =>
+                    !m.Groups[1].Success || m.Groups[1].Value.Length == 0 || Abilities.Fits(spell, m.Groups[1].Value) ||
+                    Regex.IsMatch(m.Groups[1].Value, @"^(white|blue|black|red|green)$", RegexOptions.IgnoreCase) && ColorsOf(spell).Contains(ColorLetter(m.Groups[1].Value))));
+            return (Own("Convoke") || Given("convoke"), Own("Improvise") || Given("improvise"));
+        }
+
+        private static char ColorLetter(string word) => word.ToLowerInvariant() switch { "white" => 'W', "blue" => 'U', "black" => 'B', "red" => 'R', _ => 'G' };
+
+        /// <summary>A card's colors, from its mana cost (a token's from its color identity).</summary>
+        public static HashSet<char> ColorsOf(GameCard c)
+        {
+            var set = new HashSet<char>(Regex.Matches(c.Card.ManaCost ?? "", @"\{([^}]+)\}").SelectMany(m => m.Groups[1].Value.ToUpperInvariant()).Where(ch => "WUBRG".Contains(ch)));
+            if (set.Count == 0 && c.IsToken) foreach (var ch in (c.Card.ColorIdentity ?? "").ToUpperInvariant().Where(ch => "WUBRG".Contains(ch))) set.Add(ch);
+            return set;
+        }
+
+        /// <summary>
+        /// The creatures (convoke: summoning-sick ones too) and artifacts (improvise) that can help pay: each pays {1}, and a
+        /// convoking creature one mana of its color. As options for the pay window (Help says which).
+        /// </summary>
+        public static List<(GameCard Card, List<ManaOption> Options)> HelperSources(GameCard spell, Seat caster, IEnumerable<int> already)
+        {
+            var (convoke, improvise) = Helpers(spell, caster);
+            var list = new List<(GameCard, List<ManaOption>)>();
+            var skip = already.ToHashSet();
+            foreach (var o in caster.Battlefield.Where(o => !o.Tapped && o.MergedInto == 0 && o.Id != spell.Id))
+            {
+                var opts = new List<ManaOption>();
+                if (convoke && o.IsCreatureNow)
+                {
+                    foreach (var ch in ColorsOf(o).OrderBy(ch => "WUBRG".IndexOf(ch))) opts.Add(new ManaOption(ch.ToString()) { Help = "convoke" });
+                    opts.Add(new ManaOption("C") { Help = "convoke" });
+                }
+                else if (improvise && o.TypeNow.Contains("Artifact", StringComparison.OrdinalIgnoreCase)) opts.Add(new ManaOption("C") { Help = "improvise" });
+                if (opts.Count > 0 && !skip.Contains(o.Id)) list.Add((o, opts));
+            }
+            return list;
+        }
+
         public static bool HasX(GameCard c, bool back) =>
             BreakersOfE.Models.CardFaces.Side(BreakersOfE.Models.CardFaces.Sides(c.Card.ManaCost), back ? 1 : 0).Contains("{X}", StringComparison.OrdinalIgnoreCase);
 

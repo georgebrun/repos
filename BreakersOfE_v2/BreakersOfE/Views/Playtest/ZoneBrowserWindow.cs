@@ -40,6 +40,9 @@ namespace BreakersOfE.Views.Playtest
         /// <summary>A card's abilities from where it is (the table's "Abilities" menu), or null.</summary>
         internal Func<GameCard, MenuItem?>? AbilityMenu { get; init; }
 
+        /// <summary>"Battlefield" from the right-click menu: put it straight onto the battlefield (not cast: no stack, no paying). Null: play it.</summary>
+        internal Action<GameCard>? PutOnBattlefield { get; init; }
+
         internal ZoneBrowserWindow(PlaytestWindow table, Game game, Seat seat, Zone zone, int topOnly,
                                    Func<GameCard, ImageSource> picture, Action<GameCard> play, Action<GameCard> hover)
         {
@@ -165,10 +168,19 @@ namespace BreakersOfE.Views.Playtest
                 {
                     if (e.ClickCount != 2) return;
                     if (_zone == Zone.Hand) _play(card); else _game.Move(card, Zone.Hand);
+                    e.Handled = true;
+                    RefocusFind();
                 };
                 tile.MouseRightButtonUp += (_, e) => { e.Handled = true; Menu(card, tile); };
                 _tiles.Children.Add(tile);
             }
+        }
+
+        /// <summary>After a card is taken (double-click, menu), the Find box has the keyboard again, its text selected: type the next name.</summary>
+        private void RefocusFind()
+        {
+            if (!_filter.IsVisible) return;
+            Dispatcher.BeginInvoke(() => { if (!IsVisible || !_filter.IsVisible) return; Activate(); Keyboard.Focus(_filter); _filter.SelectAll(); }, System.Windows.Threading.DispatcherPriority.Input);
         }
 
         private void Menu(GameCard c, FrameworkElement target)
@@ -177,11 +189,11 @@ namespace BreakersOfE.Views.Playtest
             void Add(string header, Action act)
             {
                 var mi = new MenuItem { Header = header };
-                mi.Click += (_, _) => act();
+                mi.Click += (_, _) => { act(); RefocusFind(); };
                 m.Items.Add(mi);
             }
             if (_zone != Zone.Hand) Add("Hand", () => _game.Move(c, Zone.Hand));
-            Add("Battlefield", () => _play(c));
+            Add("Battlefield", () => { if (PutOnBattlefield != null) PutOnBattlefield(c); else _play(c); });
             if (_zone != Zone.Graveyard) Add("Graveyard", () => _game.Move(c, Zone.Graveyard));
             if (_zone != Zone.Exile) Add("Exile", () => _game.Move(c, Zone.Exile));
             Add("Top of Library", () => _game.Move(c, Zone.Library, Place.Top));

@@ -79,6 +79,13 @@ namespace BreakersOfE.Views.Playtest
             if (_game.SuspendReady.Count > 0) Dispatcher.BeginInvoke(new Action(AskSuspended), System.Windows.Threading.DispatcherPriority.Background);
             if (_game.EndStepDue.Count > 0) Dispatcher.BeginInvoke(new Action(AskEndStep), System.Windows.Threading.DispatcherPriority.Background);
             _reminders = S.ShowReminders ? Reminders.For(_game.Seats, _game.ActiveSeat, _game.LastPassed) : new List<Reminder>();
+            // The upkeep's triggers are asked in the upkeep window (one at a time), not in the reminder bar.
+            if (_game.UpkeepDue.Count > 0)
+            {
+                var asked = _game.UpkeepDue.Select(u => u.CardId).ToHashSet();
+                _reminders.RemoveAll(r => r.Phase == Phase.Upkeep && asked.Contains(r.Card.Id));
+                Dispatcher.BeginInvoke(new Action(AskUpkeep), System.Windows.Threading.DispatcherPriority.Background);
+            }
             foreach (var r in _reminders)
                 _game.Note($"Reminder ({Game.PhaseName(r.Phase)}): {r.Card.ShownName}: {r.Text}");
             RenderReminders();
@@ -106,6 +113,124 @@ namespace BreakersOfE.Views.Playtest
                 _game.Move(c, Zone.Stack);
                 if (creature && _game.FindAny(c.Id) is { } cast && !cast.TempKeywords.Contains("Haste")) cast.TempKeywords.Add("Haste");
             }
+            Render();
+        }
+
+        /// <summary>
+        /// The upkeep window: each thing the upkeep asks, in order. A cost (Pact of Negation, cumulative upkeep, Krosan Cloudscraper):
+        /// Pay… opens the pay window, Don't pay loses the game or sacrifices the card. "At the beginning of your upkeep, …": OK does it
+        /// (Do it / Skip when it's a may; what the table can't read is yours to do). Rebound: cast it free, or leave it in exile.
+        /// </summary>
+        private void AskUpkeep()
+        {
+            var due = _game.UpkeepDue.ToList();
+            _game.UpkeepDue.Clear();
+            _upkeepAfterUndo = null;
+            for (int index = 0; index < due.Count; index++)
+            {
+                var item = due[index];
+                var card = item.CardId != 0 ? _game.FindAny(item.CardId) : null;
+                var seat = _game.Seats[item.Seat];
+                ImageSource? pic = card != null ? Picture(card) : null;
+                Render();
+                switch (item.Kind)
+                {
+                    case "lose":
+                    case "sacrifice":
+                    {
+                        if (item.Kind == "sacrifice" && (card == null || _game.Seats[card.Seat].ZoneOf(card) != Zone.Battlefield)) break;
+                        string consequence = item.Kind == "lose" ? "lose the game" : $"sacrifice {item.Source}";
+                        bool paid = false;
+                        while (!paid)
+                        {
+                            var w = new UpkeepWindow(this, item.Source, item.Text, pic,
+                                                     new[] { item.Cost.Length > 0 ? $"Pay {item.Cost}…" : "I paid it", $"Don't pay ({consequence})" }, must: true);
+                            w.ShowDialog();
+                            if (w.Answer != 0) break;
+                            if (item.Cost.Length == 0 || seat.Index != Me.Index) { _game.Note($"{item.Source}: paid."); paid = true; break; }
+                            var (sources, unusable) = PaySources(null);
+                            var pay = new ManaPayDialog(this, card ?? new GameCard { Id = -1, Card = new Models.DeckCard { Name = item.Source } }, false, 0,
+                                                        new Dictionary<string, int>(Me.Mana), sources, item.Cost, "Upkeep", unusable: unusable);
+                            pay.ShowDialog();
+                            if (pay.Result == ManaPayDialog.Outcome.Cancel) continue;              // back to the question
+                            if (pay.Result == ManaPayDialog.Outcome.Skip) { _game.Note($"{item.Source}: {item.Cost} paid by hand."); paid = true; break; }
+                            paid = _game.PayMana(Me, item.Cost, pay.Taps, $"{item.Source}, upkeep");
+                            if (!paid) _game.Undo();                                           // short: nothing spent, asked again
+                        }
+                        if (paid) break;
+                        _game.UpkeepNotPaid(item);
+                        if (_game.Seats[item.Seat].Lost)
+                        {
+                            // The game-over bar says who won. Undo takes it back, and this one and the rest are asked again.
+                            _upkeepAfterUndo = due.Skip(index).ToList();
+                            Render();
+                            return;
+                        }
+                        break;
+                    }
+                    case "trigger":
+                    {
+                        if (card == null) break;
+                        var rem = new Reminder(card, Phase.Upkeep, item.Text);
+                        var doIt = Reminders.Doable(rem);
+                        bool may = System.Text.RegularExpressions.Regex.IsMatch(item.Text, @",\s*you may\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                        if (doIt == null)
+                        {
+                            new UpkeepWindow(this, item.Source, item.Text, pic, new[] { "OK" }, must: false,
+                                             note: "The table can't do this one: it's yours to do.").ShowDialog();
+                            _game.Note($"Upkeep: {item.Source}: {item.Text} (yours to do).");
+                            break;
+                        }
+                        var tw = new UpkeepWindow(this, item.Source, item.Text, pic, may ? new[] { "Do it", "Skip" } : new[] { "OK" }, must: !may,
+                                                  note: may ? "" : "It's a must: OK does it (Undo takes it back).");
+                        tw.ShowDialog();
+                        if (tw.Answer == 0 && _game.FindAny(card.Id) is { } live) UseAbility(live, doIt);
+                        else _game.Note($"Upkeep: {item.Source}: skipped.");
+                        break;
+                    }
+                    case "rebound":
+                    {
+                        if (card == null || _game.Seats[card.Seat].ZoneOf(card) != Zone.Exile) break;
+                        var rw = new UpkeepWindow(this, item.Source, item.Text, pic, new[] { "Cast it (free)", "Leave it in exile" }, must: true,
+                                                  note: "Rebound: cast from exile, it goes on the stack (resolve it as usual) and then to the graveyard. Left alone, it stays in exile.");
+                        rw.ShowDialog();
+                        if (rw.Answer == 0) _game.CastRebound(card);
+                        else _game.Note($"{item.Source} stays in exile (not cast).");
+                        break;
+                    }
+                }
+            }
+            _game.AfterUpkeep();                                              // answered: the draw, then the main phase
+            Render();
+        }
+
+        /// <summary>The upkeep's questions still to ask when a "you lose the game" (Pact of Negation unpaid) is undone.</summary>
+        private List<Game.UpkeepItem>? _upkeepAfterUndo;
+
+        private bool _askingLegend;
+
+        /// <summary>
+        /// The legend rule: two or more legendary permanents with the same name under one player. That player keeps one (picked
+        /// here); the rest go to the graveyard (a token is gone). A copy that "isn't legendary" isn't counted.
+        /// </summary>
+        private void AskLegendRule()
+        {
+            try
+            {
+                foreach (var group in _game.LegendClashes())
+                {
+                    var live = group.Select(o => _game.FindAny(o.Id)).Where(o => o != null).Select(o => o!).ToList();
+                    if (live.Count < 2) continue;
+                    var who = _game.Seats[live[0].Seat];
+                    Render();
+                    var dlg = new CardPickWindow(this, $"Legend rule: {live[0].ShownName}",
+                        $"{(who.IsYou ? "You control" : who.Name + " controls")} {live.Count} legendary permanents named {live[0].ShownName}. Keep one; the others go to the graveyard (a token is gone).",
+                        live, 1, 1, caption: o => o.ShownName + (o.IsToken ? " (token)" : ""));
+                    if (dlg.ShowDialog() == true && dlg.Picked.Count > 0 && _game.FindAny(dlg.Picked[0]) is { } keep) _game.KeepLegend(keep);
+                    else if (_game.FindAny(live[^1].Id) is { } newest) _game.KeepLegend(_game.FindAny(live[0].Id) ?? newest);   // it's a must: the first one stays
+                }
+            }
+            finally { _askingLegend = false; }
             Render();
         }
 
@@ -190,7 +315,7 @@ namespace BreakersOfE.Views.Playtest
                 row.Children.Add(v);
                 row.Children.Add(new TextBlock
                 {
-                    Text = (i == 0 ? "Resolves next:\n" : "") + c.ShownName, Foreground = Brushes.White, FontSize = 12,
+                    Text = (i == 0 ? "Resolves next:\n" : "") + (c.FaceDown ? "A face-down 2/2 spell" : c.ShownName), Foreground = Brushes.White, FontSize = 12,
                     VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0), MaxWidth = 170, TextWrapping = TextWrapping.Wrap,
                 });
                 StackCards.Children.Add(row);

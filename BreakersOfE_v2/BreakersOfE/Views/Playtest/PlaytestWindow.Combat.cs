@@ -88,6 +88,13 @@ namespace BreakersOfE.Views.Playtest
                 CombatInfo.Text = "Click one of your creatures, then Block… on its bar. Done Blocking hands it back for combat damage (no blocks is fine).";
                 CombatButtons.Children.Add(CombatButton("Done Blocking", () =>
                 {
+                    // Blocks that break a rule (menace with one blocker …): blocking stays open until they're fixed.
+                    if (_game.BlockProblems() is { Count: > 0 } problems)
+                    {
+                        MessageBox.Show(this, "These blocks can't stand:\n\n• " + string.Join("\n• ", problems) + "\n\nChange them (Block… on a creature's bar), then Done Blocking.",
+                                        "Blocks", MessageBoxButton.OK, MessageBoxImage.Information);
+                        return;
+                    }
                     _blocksDone = true;
                     _game.BlocksDone();
                     SwitchTo(_game.ActiveSeat, cover: true, $"{_game.Active.Name}: combat damage");
@@ -108,15 +115,35 @@ namespace BreakersOfE.Views.Playtest
             Button? dmg = null;
             dmg = CombatButton("Combat Damage", () =>
             {
-                if (!blocksDue) { _game.CombatDamage(); return; }
+                if (!blocksDue) { DealCombatDamage(); return; }
                 // No blocks yet, and they have creatures that could: ask first.
                 var m = new ContextMenu { PlacementTarget = dmg, Placement = PlacementMode.Top };
                 m.Items.Add(new MenuItem { Header = $"{Defender!.Name} hasn't blocked yet.", IsEnabled = false });
                 m.Items.Add(Item("Their Blocks", () => SwitchTo(Defender!.Index, cover: true, $"{Defender!.Name}: your blocks")));
-                m.Items.Add(Item("Deal Damage Anyway (no blocks)", () => _game.CombatDamage()));
+                m.Items.Add(Item("Deal Damage Anyway (no blocks)", DealCombatDamage));
                 m.IsOpen = true;
             });
             CombatButtons.Children.Add(dmg);
+        }
+
+        /// <summary>
+        /// Combat damage: first, each attacker blocked by two or more (or with trample) has its damage divided by its player
+        /// (a window each; Cancel stops here); then it's all dealt as one move.
+        /// </summary>
+        private void DealCombatDamage()
+        {
+            _game.DamageSplit.Clear();
+            foreach (var (attacker, blockers, trample) in _game.DamageToDivide())
+            {
+                int power = Math.Max(0, attacker.PowerNow ?? 0);
+                if (power == 0) continue;
+                Render();
+                var dlg = new DamageAssignWindow(this, attacker, power, trample, blockers.Select(b => (b, _game.LethalFor(attacker, b))).ToList(),
+                                                 Defender?.Name ?? "the defending player");
+                if (dlg.ShowDialog() != true) { _game.DamageSplit.Clear(); return; }
+                _game.DamageSplit[attacker.Id] = dlg.Split;
+            }
+            _game.CombatDamage();
         }
 
         private Button CombatButton(string text, Action act, bool enabled = true, string tip = "")
@@ -151,24 +178,20 @@ namespace BreakersOfE.Views.Playtest
 
         private bool CanAttack(GameCard c) => c.IsCreatureNow && !c.Tapped && c.MergedInto == 0 && c.AttachedTo == 0;
 
-        /// <summary>Why a creature can't attack by the rules now (summoning sick, defender), or null.</summary>
-        private string? WhyNotAttack(GameCard c)
-        {
-            var kw = Keywords.For(c, Me, _game.Seats, _game.ActiveSeat);
-            if (Keywords.IsSick(c, _game.Turn, kw)) return $"{c.ShownName} came under your control this turn (summoning sick) and has no haste";
-            if (kw.Contains("Defender")) return $"{c.ShownName} has defender";
-            return null;
-        }
+        /// <summary>Why a creature can't attack by the rules now (summoning sick, defender, "can't attack", "can't attack unless …"), or null.</summary>
+        private string? WhyNotAttack(GameCard c) => _game.CantAttackWhy(c);
 
         /// <summary>Able to attack by the rules: what Attack with All picks.</summary>
         private bool ReadyToAttack(GameCard c) => CanAttack(c) && WhyNotAttack(c) == null;
 
-        /// <summary>Pick one attacker; one that can't attack by the rules asks first (your call).</summary>
+        /// <summary>Pick one attacker (one that can't attack by the rules is greyed out; this says why if it gets here).</summary>
         private void PickAttacker(GameCard c, int target)
         {
-            if (WhyNotAttack(c) is { } why &&
-                MessageBox.Show(this, $"{why}.\n\nAttack with it anyway?", "Attack", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            if (WhyNotAttack(c) is { } why)
+            {
+                MessageBox.Show(this, $"{c.ShownName} can't attack: {why}", "Attack", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
+            }
             _attackPick[c.Id] = target;
             Render();
         }
@@ -177,13 +200,21 @@ namespace BreakersOfE.Views.Playtest
         private void AddCombatButtons(StackPanel row, GameCard c)
         {
             if (_game.Phase != Phase.Combat || !c.IsCreatureNow || c.MergedInto != 0) return;
-            if (MyTurn && !_game.InCombat && CanAttack(c))
+            if (MyTurn && !_game.InCombat && c.AttachedTo == 0)
             {
                 bool picked = _attackPick.ContainsKey(c.Id);
                 bool walkers = AttackableWalkers().Count > 0;
                 if (picked)
                     row.Children.Add(BarButton("Don't Attack", () => { _attackPick.Remove(c.Id); Render(); }, "Take it out of the attack"));
-                if (!walkers)
+                if (!picked && WhyNotAttack(c) is { } cant)
+                {
+                    // Can't attack (tapped, summoning sick, defender, "can't attack unless …"): greyed out, and why.
+                    var no = BarButton("Attack", () => { }, $"It can't attack: {cant}");
+                    no.IsEnabled = false;
+                    ToolTipService.SetShowOnDisabled(no, true);
+                    row.Children.Add(no);
+                }
+                else if (!walkers)
                 {
                     if (!picked) row.Children.Add(BarButton("Attack", () => PickAttacker(c, 0), "It attacks the defending player"));
                 }
@@ -195,33 +226,22 @@ namespace BreakersOfE.Views.Playtest
                     row.Children.Add(at);
                 }
             }
-            // An attacker blocked by two or more: which blocker takes its damage first.
-            if (MyTurn && c.Attacking && _game.Seats.SelectMany(s => s.Battlefield).Count(b => b.Blocking == c.Id) > 1)
+            // (Damage among two or more blockers is divided as Combat Damage is dealt: there's no damage order any more.)
+            if (!MyTurn && _game.InCombat && !_game.CombatDealt)
             {
-                var order = BarButton("Damage Order…", () => { }, "Which blocker takes its damage first");
-                order.Click += (_, _) =>
-                {
-                    var m = new ContextMenu { PlacementTarget = order.IsVisible ? order : null, Placement = order.IsVisible ? PlacementMode.Bottom : PlacementMode.MousePoint };
-                    m.Items.Add(new MenuItem { Header = $"{c.ShownName} deals damage in this order (click one to put it first):", IsEnabled = false });
-                    foreach (var b in _game.Seats.SelectMany(s => s.Battlefield).Where(b => b.Blocking == c.Id).OrderBy(b => b.BlockOrder).ToList())
-                    {
-                        var blocker = b;
-                        m.Items.Add(Item($"{blocker.ShownName}  {blocker.PowerNow}/{blocker.ToughnessNow}", () => _game.FirstInDamageOrder(blocker)));
-                    }
-                    m.IsOpen = true;
-                };
-                row.Children.Add(order);
-            }
-            if (!MyTurn && _game.InCombat && !_game.CombatDealt && !c.Tapped)
-            {
-                var block = BarButton(c.Blocking != 0 ? "Blocking…" : "Block…", () => { }, "Choose the attacker it blocks");
+                var cantBlock = c.Blocking == 0 ? _game.CantBlockWhy(c) : null;
+                var block = BarButton(c.Blocking != 0 ? "Blocking…" : "Block…", () => { }, cantBlock != null ? $"It can't block: {cantBlock}" : "Choose the attacker it blocks");
+                if (cantBlock != null) { block.IsEnabled = false; ToolTipService.SetShowOnDisabled(block, true); }
                 block.Click += (_, _) =>
                 {
                     var m = new ContextMenu { PlacementTarget = block.IsVisible ? block : null, Placement = block.IsVisible ? PlacementMode.Bottom : PlacementMode.MousePoint };
                     foreach (var a in _game.Seats.SelectMany(s => s.Battlefield.Where(o => o.Attacking)))
                     {
                         var attacker = a;
-                        var mi = Item($"{attacker.ShownName}  {attacker.PowerNow}/{attacker.ToughnessNow}", () => _game.Block(c, attacker));
+                        // One it can't block (flying, can't be blocked, Ironclaw Orcs and power 2 …): greyed out, with why.
+                        var why = c.Blocking == attacker.Id ? null : _game.CantBlockWhy(c, attacker);
+                        var mi = Item($"{attacker.ShownName}  {attacker.PowerNow}/{attacker.ToughnessNow}", () => _game.Block(c, attacker), enabled: why == null);
+                        if (why != null) { mi.ToolTip = why; ToolTipService.SetShowOnDisabled(mi, true); }
                         mi.IsChecked = c.Blocking == attacker.Id;
                         m.Items.Add(mi);
                     }

@@ -145,6 +145,7 @@ namespace BreakersOfE.ViewModels
                 if (result.Success)
                 {
                     CanCancel = false;                 // the card database is already saved
+                    BreakersOfE.Services.PrintedNames.Reset();   // printed names of their own: read again from the new pool
 
                     // Tokens, oversized and front cards in Collection → Cards: to their own tables.
                     StatusText = "Sorting your collection…";

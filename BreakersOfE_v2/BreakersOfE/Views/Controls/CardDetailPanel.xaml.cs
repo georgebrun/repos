@@ -176,8 +176,17 @@ namespace BreakersOfE.Views.Controls
             System.Windows.Input.MouseButtonEventArgs e)
         {
             if (e.ClickCount < 2 || _card == null) return;
-            ImageDoubleClicked?.Invoke(this, EventArgs.Empty);
+            // The page opens its own card window (with Prev / Next through its list); a page that doesn't
+            // (the Edit pages) gets the card window for this card from the panel itself (GitHub issue #4).
+            if (ImageDoubleClicked != null) { ImageDoubleClicked.Invoke(this, EventArgs.Empty); return; }
+            if (_ownWindow != null && _ownWindow.IsVisible) { _ownWindow.Close(); _ownWindow = null; return; }
+            _ownWindow = new CardDetailWindow(_card, Window.GetWindow(this), new System.Collections.Generic.List<object> { _card }, 0);
+            _ownWindow.Closed += (_, _) => _ownWindow = null;
+            _ownWindow.Show();
         }
+
+        /// <summary>The card window this panel opened itself (pages that don't open their own).</summary>
+        private CardDetailWindow? _ownWindow;
 
         private void Clear()
         {

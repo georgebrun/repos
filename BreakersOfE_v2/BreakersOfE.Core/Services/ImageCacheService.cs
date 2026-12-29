@@ -47,7 +47,7 @@ namespace BreakersOfE.Services
         private static HttpClient CreateClient()
         {
             var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-            http.DefaultRequestHeaders.Add("User-Agent", "BreakersOfE/2.0");
+            http.DefaultRequestHeaders.Add("User-Agent", AppInfo.UserAgent);
             http.DefaultRequestHeaders.Add("Accept", "image/*");
             return http;
         }
@@ -137,7 +137,7 @@ namespace BreakersOfE.Services
         private static HttpClient CreateApiClient()
         {
             var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-            http.DefaultRequestHeaders.Add("User-Agent", "BreakersOfE/2.0");
+            http.DefaultRequestHeaders.Add("User-Agent", AppInfo.UserAgent);
             http.DefaultRequestHeaders.Add("Accept", "application/json");
             return http;
         }
@@ -202,8 +202,10 @@ namespace BreakersOfE.Services
             {
                 using var doc = System.Text.Json.JsonDocument.Parse(json);
                 var root = doc.RootElement;
+                // The medium JPEG: "jpeg" since Scryfall's WebP move, "normal" before (GitHub issue #7).
                 static string? Normal(System.Text.Json.JsonElement e) =>
-                    e.TryGetProperty("image_uris", out var iu) && iu.TryGetProperty("normal", out var n) ? n.GetString() : null;
+                    e.TryGetProperty("image_uris", out var iu) &&
+                    (iu.TryGetProperty("jpeg", out var n) || iu.TryGetProperty("normal", out n)) ? n.GetString() : null;
                 string? front = Normal(root), backUrl = null;
                 if (root.TryGetProperty("card_faces", out var faces) && faces.ValueKind == System.Text.Json.JsonValueKind.Array && faces.GetArrayLength() > 1)
                 {

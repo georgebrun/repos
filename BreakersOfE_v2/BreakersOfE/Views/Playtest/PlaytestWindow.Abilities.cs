@@ -56,20 +56,14 @@ namespace BreakersOfE.Views.Playtest
         /// reached ("can't cause the total number of +1/+0 counters on ~ to be greater than four", Clockwork Avian at 4).
         /// Greyed out in the menu, with this as its tip.
         /// </summary>
-        private string? CantUseNow(GameCard c, Ability a)
-        {
-            if (Me.ZoneOf(c) != Zone.Battlefield) return null;
-            if (a.Tap && c.Tapped) return "It's tapped.";
-            if (CardRules.AbilityCounterCap(a.Text) is { } cap && c.Counters.GetValueOrDefault(cap.Kind) >= cap.Max)
-                return $"No more {cap.Kind} counters can be put on {c.ShownName} with this ability: it has {c.Counters.GetValueOrDefault(cap.Kind)} of {cap.Max}.";
-            return null;
-        }
+        private string? CantUseNow(GameCard c, Ability a) => _game.CantUseNow(_game.Seats[c.Seat], c, a);
 
         private void AddAbilityButtons(StackPanel row, GameCard c)
         {
             var list = AbilitiesHere(c);
             if (list.Count == 0) return;
-            int shown = list.Count <= 3 ? list.Count : 2;
+            // A planeswalker shows every loyalty ability, in printed order; anything else up to three, then "Abilities ▾".
+            int shown = list.All(x => x.Kind == AbilityKind.Loyalty) ? list.Count : list.Count <= 3 ? list.Count : 2;
             foreach (var a in list.Take(shown))
             {
                 var ab = a;
@@ -126,7 +120,7 @@ namespace BreakersOfE.Views.Playtest
             {
                 int count = Abilities.Number(sac.Groups[1].Value) ?? 1;
                 string filter = System.Text.RegularExpressions.Regex.Replace(sac.Groups[2].Value, @"s\b", "");     // "two lands" → land; "artifact or creature"
-                var copy = new Ability { Kind = a.Kind, From = a.From, Text = a.Text, CostText = a.CostText, EffectText = a.EffectText, Word = a.Word, ManaCost = a.ManaCost, Timing = a.Timing };
+                var copy = new Ability { Kind = a.Kind, From = a.From, Text = a.Text, CostText = a.CostText, EffectText = a.EffectText, Word = a.Word, ManaCost = a.ManaCost, Timing = a.Timing, Triggered = a.Triggered };
                 copy.Effects.AddRange(a.Effects);
                 copy.Choices.AddRange(a.Choices);
                 copy.Choices.Add(new CostChoice(ChoiceKind.Sacrifice, Math.Max(1, count), filter, Text: "Kicker — " + cost));
@@ -135,13 +129,8 @@ namespace BreakersOfE.Views.Playtest
             }
             if (cost.StartsWith("{"))
             {
-                var sources = Me.Battlefield
-                    .Where(o => !o.Tapped && o.MergedInto == 0 && !(o.IsCreatureNow && Keywords.IsSick(o, _game.Turn, Keywords.For(o, Me, _game.Seats, _game.ActiveSeat))))
-                    .Select(o => (Card: o, Options: Mana(o)))
-                    .Where(t => t.Options.Count > 0)
-                    .Select(t => (t.Card, t.Options, Makes: t.Options.Select(op => ManaPayment.Makes(t.Card, op, Me, _game.Seats)).ToArray()))
-                    .ToList();
-                var dlg = new ManaPayDialog(this, c, false, 0, new Dictionary<string, int>(Me.Mana), sources, cost, "Pay the kicker");
+                var (sources, unusable) = PaySources(c.IsInstantOrSorceryNow ? c : null, c.Id);
+                var dlg = new ManaPayDialog(this, c, false, 0, new Dictionary<string, int>(Me.Mana), sources, cost, "Pay the kicker", unusable: unusable);
                 dlg.ShowDialog();
                 if (dlg.Result == ManaPayDialog.Outcome.Cancel) return null;
                 if (dlg.Result == ManaPayDialog.Outcome.Pay) _game.PayForSpell(Me, c, dlg.Cost, dlg.Taps);
@@ -213,7 +202,8 @@ namespace BreakersOfE.Views.Playtest
                 else if (either) copy.ManaCost += a.BlightOrPay;
                 a = copy;
             }
-            if (a.Gift.Length > 0)
+            if (a.Gift.Length > 0 && c.GiftPromised is bool promised) _game.Kicked = promised;   // answered as it was cast
+            else if (a.Gift.Length > 0)
             {
                 // "Gift a card" (Dawn's Truce): promised or not; "If the gift was promised, …" reads like a kicker.
                 var r = System.Windows.MessageBox.Show(this,
@@ -254,22 +244,18 @@ namespace BreakersOfE.Views.Playtest
             }
             _payMark = -1;
             bool paysMana = a.Kind != AbilityKind.Spell && a.ManaCost.Length > 0 && S.TapForMana;
-            if (a.HasX && c.ChosenX > 0 && a.Kind == AbilityKind.Spell)
+            if (a.Kind == AbilityKind.Spell && (a.HasX || ManaPayment.HasX(c, c.BackUp)) && c.ChosenX > 0)
             {
-                x = c.ChosenX;                                                    // given in the pay window as it was cast
-                c.ChosenX = 0;
+                // X given in the pay window as it was cast: every X in its text is that X (base X/X, roll X dice …).
+                // Kept on the card (Undo puts the spell back with it); cleared as the card leaves the stack.
+                x = c.ChosenX;
             }
             else if (paysMana)
             {
                 // An ability's mana ("{X}, {T}: …", "{2}{R}: …"): the pay window, like a spell (pool first, then what you tick).
                 int mark = _game.UndoMark;
-                var sources = Me.Battlefield
-                    .Where(o => !o.Tapped && o.MergedInto == 0 && o.Id != c.Id && !(o.IsCreatureNow && Keywords.IsSick(o, _game.Turn, Keywords.For(o, Me, _game.Seats, _game.ActiveSeat))))
-                    .Select(o => (Card: o, Options: Mana(o)))
-                    .Where(t => t.Options.Count > 0)
-                    .Select(t => (t.Card, t.Options, Makes: t.Options.Select(op => ManaPayment.Makes(t.Card, op, Me, _game.Seats)).ToArray()))
-                    .ToList();
-                var pay = new ManaPayDialog(this, c, false, 0, new Dictionary<string, int>(Me.Mana), sources, a.ManaCost, a.Label,
+                var (sources, unusable) = PaySources(null, c.Id);
+                var pay = new ManaPayDialog(this, c, false, 0, new Dictionary<string, int>(Me.Mana), sources, a.ManaCost, a.Label, unusable: unusable,
                                             xMax: a.HasX ? xMax : null, xNote: a.HasX ? xNote : "", startX: a.HasX && xMax is int s0 ? Math.Min(1, s0) : 0);
                 pay.ShowDialog();
                 if (pay.Result == ManaPayDialog.Outcome.Cancel) return;
@@ -305,6 +291,13 @@ namespace BreakersOfE.Views.Playtest
                     if (x <= 0) a.Choices.RemoveAt(i);
                     else a.Choices[i] = a.Choices[i] with { Count = x };
                 }
+            // A spell whose additional costs were paid as it was cast (Pirate's Pillage's discard): not asked again.
+            if (a.Kind == AbilityKind.Spell && c.CostsPaid && a.Choices.Count > 0)
+            {
+                var noCosts = CopyOf(a, true);
+                noCosts.Choices.Clear();
+                a = noCosts;
+            }
             ChooseCosts(c, a, 0, new List<int>(), paid => AfterCosts(c, a, x, paid));
         }
 
@@ -312,26 +305,70 @@ namespace BreakersOfE.Views.Playtest
         {
             if (a.Spread is { } sp) { StartSpread(c, a, x, paid, sp); return; }
             if (a.NeedsTwoTargets) { _firstTarget = 0; PickAbilityTarget(c, a, x, paid); return; }
+            bool onlyOpponents = System.Text.RegularExpressions.Regex.IsMatch(a.Text, @"\btarget opponent\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            var opponents = _game.Others(Me).ToList();
+            // "Any number of target players …" (Stonespeaker Crystal, Ral Zarek's −1), "Two target players …": tick the players
+            // (every seat at the table), and the card does it to each of them together.
+            var many = a.Effects.FirstOrDefault(e => e.On == EffectOn.Player && (e.What == "any" || e.What.StartsWith("players:")));
+            if (many != null)
+            {
+                string spec = many.What == "any" ? "any" : many.What[8..].Split('|')[0];
+                int all = _game.Seats.Count;
+                (int min, int max) = spec == "any" ? (0, all) : spec.StartsWith("upto") ? (0, int.TryParse(spec[4..], out int u) ? u : 2) : (int.TryParse(spec, out int k) ? k : 2, int.TryParse(spec, out int k2) ? k2 : 2);
+                List<int> chosen;
+                if (min == max && max == all) chosen = _game.Seats.Select(s2 => s2.Index).ToList();   // "two target players" at a table of two: both
+                else
+                {
+                    var pick = new PlayerPickWindow(this, $"{c.ShownName}: which players?", many.Text.Replace("~", c.ShownName) + ".", _game.Seats, min, max);
+                    if (pick.ShowDialog() != true) return;
+                    chosen = pick.Picked;
+                }
+                if (chosen.Count == 0) { RunAbility(c, a, -4, x, paid); return; }          // none: the rest of the card still happens
+                RunAbility(c, a, 0, x, paid, chosen.Select(i => (Game.PlayerTarget(i), 0)).ToList());
+                return;
+            }
             if (a.NeedsPlayer && !a.NeedsTarget)
             {
+                // One player: "target opponent" (the opponents), "target player" (anyone, you too). At a table of two, an opponent is just them.
+                var who = onlyOpponents ? opponents : _game.Seats.ToList();
+                if (who.Count == 1) { RunAbility(c, a, who[0].Index == Me.Index ? -1 : Game.PlayerTarget(who[0].Index), x, paid); return; }
                 var pm = new ContextMenu { Placement = PlacementMode.MousePoint };
                 pm.Items.Add(new MenuItem { Header = $"{c.ShownName}: which player?", IsEnabled = false });
-                pm.Items.Add(Item("You", () => RunAbility(c, a, -1, x, paid)));
-                pm.Items.Add(Item(Opp is { } other ? other.Name : "An opponent", () => RunAbility(c, a, -2, x, paid)));
-                // "Any number of target players' graveyards" (Stonespeaker Crystal): both is a choice too.
-                if (a.Effects.Any(e => e.On == EffectOn.Player && e.What == "any"))
-                    pm.Items.Add(Item("Both of you", () => RunAbility(c, a, -3, x, paid)));
+                foreach (var p in who)
+                {
+                    var player = p;
+                    pm.Items.Add(Item(player.Index == Me.Index ? "You" : $"{player.Name}  ·  {player.Life} life",
+                                      () => RunAbility(c, a, player.Index == Me.Index ? -1 : Game.PlayerTarget(player.Index), x, paid)));
+                }
                 pm.IsOpen = true;
                 return;
             }
-            if (!a.NeedsTarget) { RunAbility(c, a, 0, x, paid); return; }
+            if (!a.NeedsTarget)
+            {
+                // "Target opponent sacrifices …, discards …" (Cruel Ultimatum): which opponent (asked when there's more than one).
+                if (onlyOpponents && opponents.Count > 1)
+                {
+                    var pick = new PlayerPickWindow(this, $"{c.ShownName}: target opponent", "Pick the opponent it targets.", opponents, 1, 1);
+                    if (pick.ShowDialog() != true || pick.Picked.Count == 0) return;
+                    RunAbility(c, a, Game.PlayerTarget(pick.Picked[0]), x, paid);
+                    return;
+                }
+                RunAbility(c, a, onlyOpponents && opponents.Count == 1 ? Game.PlayerTarget(opponents[0].Index) : 0, x, paid);
+                return;
+            }
             if (a.Effects.Any(e => e.On == EffectOn.AnyTarget))
             {
                 var m = new ContextMenu { Placement = PlacementMode.MousePoint };
                 m.Items.Add(new MenuItem { Header = $"{c.ShownName}: the target", IsEnabled = false });
-                m.Items.Add(Item("A creature or planeswalker (click it)…", () => PickAbilityTarget(c, a, x, paid)));
+                // "Target player or planeswalker" (Sarkhan the Mad's −4): no creatures.
+                bool walkersOnly = a.Effects.Where(e => e.On == EffectOn.AnyTarget).All(e => e.Text.Contains("player or planeswalker", StringComparison.OrdinalIgnoreCase));
+                m.Items.Add(Item(walkersOnly ? "A planeswalker (click it)…" : "A creature or planeswalker (click it)…", () => PickAbilityTarget(c, a, x, paid)));
                 m.Items.Add(Item("You", () => RunAbility(c, a, -1, x, paid)));
-                m.Items.Add(Item("An opponent", () => RunAbility(c, a, -2, x, paid)));
+                foreach (var o in opponents)
+                {
+                    var opp = o;
+                    m.Items.Add(Item($"{opp.Name}  ·  {opp.Life} life", () => RunAbility(c, a, opponents.Count == 1 ? -2 : Game.PlayerTarget(opp.Index), x, paid)));
+                }
                 m.IsOpen = true;
                 return;
             }
@@ -392,7 +429,7 @@ namespace BreakersOfE.Views.Playtest
                 Zone.Hand => "→ going into the hand",
                 Zone.Exile => "→ going into exile",
                 Zone.Graveyard => "→ going into the graveyard",
-                Zone.Library => seat.Library.FindIndex(l => l.Id == o.Id) is int at && at >= 0 && at < seat.Library.Count / 2 ? "→ stays on top of the library" : "→ going to the bottom of the library",
+                Zone.Library => seat.Library.FindIndex(l => l.Id == id) is int at && at >= 0 && at < seat.Library.Count / 2 ? "→ stays on top of the library" : "→ going to the bottom of the library",
                 var z => "→ " + z.ToString().ToLowerInvariant(),
             };
         }
@@ -404,7 +441,23 @@ namespace BreakersOfE.Views.Playtest
         /// </summary>
         private void ResolveCard(GameCard c)
         {
+            if (c.IsAbilityItem) { ResolveAbilityItem(c); return; }
             var (x, y) = SpotFor(c);
+            // "You may have ~ enter as a copy of any creature on the battlefield" (Clone): which one (or none: itself, a 0/0 Clone dies).
+            if (!c.IsInstantOrSorceryNow && !c.FaceDown && c.PendingTarget == 0 && S.UseAbilities != AbilityUse.Off && CardRules.EntersAsCopy(c) is { } copyKind)
+            {
+                var copyable = _game.Seats.SelectMany(s2 => s2.Battlefield)
+                                    .Where(o => o.MergedInto == 0 && o.Id != c.Id && (copyKind == "permanent" || Abilities.Fits(o, copyKind))).ToList();
+                GameCard? copyOf = null;
+                if (copyable.Count > 0)
+                {
+                    var dlg = new CardPickWindow(this, $"{c.ShownName}: enter as a copy", $"{c.ShownName} may enter as a copy of any {copyKind} on the battlefield. Pick it (None: it enters as itself).",
+                                                 copyable, 0, 1, caption: o => o.FaceDown ? "Face-down 2/2" : $"{o.ShownName} ({_game.Seats[o.Seat].Name})");
+                    if (dlg.ShowDialog() == true && dlg.Picked.Count > 0) copyOf = _game.FindAny(dlg.Picked[0]);
+                }
+                _game.Resolve(c, x, y, copyOf);
+                return;
+            }
             if (!c.IsInstantOrSorceryNow || S.UseAbilities == AbilityUse.Off || c.PendingTarget != 0) { _game.Resolve(c, x, y); return; }
             var spells = Abilities.ReadSpell(c.ShownText, c.ShownName);
             if (spells.Count == 0 || spells.All(s => !s.PartlyUnderstood))
@@ -448,7 +501,7 @@ namespace BreakersOfE.Views.Playtest
             var copy = new Ability
             {
                 Kind = a.Kind, From = a.From, Text = a.Text, CostText = a.CostText, EffectText = a.EffectText,
-                ChooseCount = a.ChooseCount, ChooseExactly = a.ChooseExactly, Escalate = a.Escalate,
+                ChooseCount = a.ChooseCount, ChooseExactly = a.ChooseExactly, Escalate = a.Escalate, Triggered = a.Triggered,
             };
             copy.Effects.AddRange(a.Effects);
             if (!withCosts) return copy;                                    // the spell's extra costs are paid once, with the first mode
@@ -560,6 +613,7 @@ namespace BreakersOfE.Views.Playtest
 
         /// <summary>A spell the table would ask about as it resolves (so Resolve All stops there).</summary>
         private bool AsksOnResolve(GameCard c) =>
+            c.IsAbilityItem ||
             c.IsInstantOrSorceryNow && S.UseAbilities == AbilityUse.Do && c.PendingTarget == 0 &&
             Abilities.ReadSpell(c.ShownText, c.ShownName).Any(s => s.PartlyUnderstood);
 
@@ -579,6 +633,36 @@ namespace BreakersOfE.Views.Playtest
             return pool.Where(o => !taken.Contains(o.Id) && (!choice.Other || o.Id != c.Id) &&
                                    !(choice.Kind is ChoiceKind.Discard or ChoiceKind.ExileFromGraveyard && o.Id == c.Id) &&
                                    Abilities.Fits(o, choice.Filter)).ToList();
+        }
+
+        /// <summary>
+        /// A spell's additional costs as it's cast: for each ("discard a card", "sacrifice a creature"), a window of the cards that
+        /// can pay it, pick exactly that many. Null: cancelled, or there isn't enough to pay with (then it can't be cast).
+        /// </summary>
+        private List<(ChoiceKind Kind, int Id)>? AskCastCosts(GameCard c)
+        {
+            var spell = Abilities.ReadSpell(c.ShownText, c.ShownName).FirstOrDefault();
+            var result = new List<(ChoiceKind Kind, int Id)>();
+            if (spell == null) return result;
+            var taken = new List<int>();
+            foreach (var choice in spell.Choices.Where(ch => !ch.Random && ch.Count < 999 && !ch.PerX &&
+                                                             ch.Kind is ChoiceKind.Discard or ChoiceKind.Sacrifice or ChoiceKind.ExileFromGraveyard or ChoiceKind.ExileFromBattlefield or ChoiceKind.ReturnToHand or ChoiceKind.Tap))
+            {
+                var options = Candidates(c, choice, taken);
+                string text = choice.Text.Replace("~", c.ShownName);
+                if (options.Count < choice.Count)
+                {
+                    System.Windows.MessageBox.Show(this, $"{c.ShownName}: \"{text}\" needs {choice.Count}, and there {(options.Count == 1 ? "is" : "are")} {options.Count}.\n\nIt can't be cast without paying its costs: it stays in your hand.",
+                                                   "Can't be cast", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return null;
+                }
+                Render();
+                var dlg = new CardPickWindow(this, $"{c.ShownName}: as you cast it", $"{text}. Pick {choice.Count}. Cancel: don't cast it (it stays in your hand).",
+                                             options, choice.Count, choice.Count);
+                if (dlg.ShowDialog() != true || dlg.Picked.Count < choice.Count) return null;
+                foreach (var id in dlg.Picked) { result.Add((choice.Kind, id)); taken.Add(id); }
+            }
+            return result;
         }
 
         /// <summary>Each choice in turn, one card at a time from a menu at the mouse; random discards are the table's. Then <paramref name="done"/>.</summary>
@@ -730,6 +814,16 @@ namespace BreakersOfE.Views.Playtest
 
         private void PickAbilityTarget(GameCard c, Ability a, int x, List<int> paid)
         {
+            // "Destroy up to one target artifact or enchantment" (Curious Farm Animals) and nothing on the table it could target:
+            // it goes ahead with no target (picking none is allowed).
+            if (!a.NeedsTwoTargets && System.Text.RegularExpressions.Regex.IsMatch(a.EffectText, @"\bup to one target\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) &&
+                a.Effects.FirstOrDefault(e => e.On == EffectOn.Target) is { } aimedAt &&
+                !_game.Seats.SelectMany(s => s.Battlefield).Any(o => o.MergedInto == 0 && a.TargetMismatch(o, aimedAt, Me.Index, _game.Seats, _game.ActiveSeat) == null))
+            {
+                _game.Note($"{c.ShownName}: nothing it can target, so no target (\"up to one\").");
+                RunAbility(c, a, 0, x, paid);
+                return;
+            }
             _pendingAbility = (a, x, paid);
             // "Destroy target land" (Melt Terrain): the player first (opponents first), then a window of that player's lands that
             // fit: basic and nonbasic apart, tapped first, a line, then untapped (a pile on the table can't be told apart).
@@ -789,14 +883,37 @@ namespace BreakersOfE.Views.Playtest
 
         /// <summary>Activate it, then do what's left: look at or search the library, discard, make a token by hand.</summary>
         private void RunAbility(GameCard c, Ability a, int target, int x, List<int>? paid = null,
-                                List<(int Target, int Amount)>? spread = null, int target2 = 0)
+                                List<(int Target, int Amount)>? spread = null, int target2 = 0, bool resolving = false)
         {
-            var left = _game.Activate(Me, c, a, target, x, TokenFor, paid, card => FreeSpot(card.Lane, _game.Seats[card.Seat]), spread, target2);
+            // An activated ability goes on the stack (its costs paid now); either player can respond; R resolves it.
+            if (!resolving && UsesStack(c, a))
+            {
+                _game.PutAbilityOnStack(Me, c, a, target, x, paid, spread, target2);
+                if (_payMark >= 0) { _game.JoinUndoSince(_payMark); _payMark = -1; }
+                Render();
+                return;
+            }
+            var left = _game.Activate(Me, c, a, target, x, TokenFor, paid, card => FreeSpot(card.Lane, _game.Seats[card.Seat]), spread, target2, resolving ? 2 : 0);
             if (_payMark >= 0) { _game.JoinUndoSince(_payMark); _payMark = -1; }   // the mana tapped for it and the ability: one Undo
             foreach (var f in left)
             {
                 switch (f.Kind)
                 {
+                    case EffectKind.Mana when f.What == "onecolor":
+                    {
+                        // "Add ten mana of any one color" (The Aetherspark's −10): pick the color.
+                        var into = f.Seat >= 0 && f.Seat < _game.Seats.Count ? _game.Seats[f.Seat] : Me;
+                        int amount = f.N;
+                        var cm = new ContextMenu { Placement = PlacementMode.MousePoint };
+                        cm.Items.Add(new MenuItem { Header = $"{c.ShownName}: add {amount} mana of one color", IsEnabled = false });
+                        foreach (var (word, letter) in ColorLetters)
+                        {
+                            char l = letter;
+                            cm.Items.Add(Item($"{char.ToUpperInvariant(word[0])}{word[1..]}  {{{l}}} × {amount}", () => _game.AddMana(into, new string(l, amount), c.ShownName)));
+                        }
+                        cm.IsOpen = true;
+                        break;
+                    }
                     case EffectKind.Mana when f.What.StartsWith("or:") && f.What.Length == 5:
                         AskManaSplit(c, f);
                         break;
@@ -816,7 +933,7 @@ namespace BreakersOfE.Views.Playtest
                             var looked = Me.Library.Take(Math.Max(1, f.N)).ToList();
                             Render();
                             var sw = new ScryWindow(this, c.ShownName, looked, surveil);
-                            if (sw.ShowDialog() == true) _game.ArrangeTop(Me, sw.Top, sw.Rest, surveil);
+                            if (sw.ShowDialog() == true) _game.ArrangeTop(Me, sw.TopCards, sw.Rest, surveil);
                             else _game.Note($"{c.ShownName}: {(surveil ? "surveil" : "scry")} {looked.Count}: all kept on top.");
                             Render();
                         }
@@ -915,6 +1032,43 @@ namespace BreakersOfE.Views.Playtest
                         Render();
                         break;
                     }
+                    case EffectKind.Coin when f.What.StartsWith("show:"):
+                    case EffectKind.Die when f.What.StartsWith("show:"):
+                    {
+                        // The coins and dice the card says, tumbling, then what they came up (the log has it too).
+                        var results = f.What[5..].Split(',', StringSplitOptions.RemoveEmptyEntries);
+                        Render();
+                        new RollWindow(this, c.ShownName, f.Text, results, f.Kind == EffectKind.Die ? f.N : 0).ShowDialog();
+                        break;
+                    }
+                    case EffectKind.Proliferate:
+                    {
+                        // "Proliferate X times": each time, the window (your side first, switch sides freely), then one more of each counter.
+                        for (int time = 1; time <= Math.Max(1, f.N); time++)
+                        {
+                            var (perms, players) = _game.ProliferateChoices();
+                            Render();
+                            if (perms.Count == 0 && players.Count == 0) { _game.Note($"{c.ShownName}: nothing has counters to proliferate."); break; }
+                            var seatsInOrder = _game.Seats.OrderBy(s2 => s2.Index == Me.Index ? 0 : 1).ToList();
+                            var pw = new ProliferateWindow(this, c.ShownName, time, Math.Max(1, f.N), Me, seatsInOrder, perms, players, o => Picture(o));
+                            if (pw.ShowDialog() == true) _game.Proliferate(c.ShownName, pw.Cards.ToList(), pw.Players.ToList());
+                            else _game.Note($"{c.ShownName}: proliferate {time}: nothing chosen.");
+                            Render();
+                        }
+                        break;
+                    }
+                    case EffectKind.ExileTop when f.What == "playable" && f.Choices is { Count: > 0 } exiledIds:
+                    {
+                        // "Choose one. You may play that card this turn" (Chandra, Flameshaper): the pick goes with the hand, marked.
+                        var exiled = exiledIds.Select(id => _game.FindAny(id)).Where(o => o != null).Select(o => o!).ToList();
+                        Render();
+                        var dlg = new CardPickWindow(this, $"{c.ShownName}: choose one", "Choose one of the exiled cards. You may play it this turn " +
+                                                     "(it waits with your hand, marked Playable this turn; its cost is paid as usual). The others stay in exile.", exiled, 1, 1);
+                        if (dlg.ShowDialog() == true && dlg.Picked.Count > 0 && _game.FindAny(dlg.Picked[0]) is { } chosen) _game.MakePlayable(chosen);
+                        else _game.Note($"{c.ShownName}: no card chosen: all three stay in exile.");
+                        Render();
+                        break;
+                    }
                     case EffectKind.Explore when f.N > 0 && _game.FindAny(f.N) is { } explored:
                         if (System.Windows.MessageBox.Show(this, $"Explore: {explored.ShownName} wasn't a land.\n\nPut it into your graveyard?\n\nYes: into the graveyard.\nNo: it stays on top of your library.",
                                 "Explore", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
@@ -929,16 +1083,19 @@ namespace BreakersOfE.Views.Playtest
                         else _game.Note($"{c.ShownName}: your graveyard is empty ({f.Text}).");
                         break;
                     case EffectKind.Discard when f.Seat >= 0 && f.Seat != Me.Index && f.Seat < _game.Seats.Count:
-                        PickDiscards(c, _game.Seats[f.Seat], f.N);              // "Target player discards two cards": the player across the table picks
+                        DiscardWindow(c, _game.Seats[f.Seat], f.N, f.Text);     // "Target opponent discards three cards": that player picks exactly three
                         break;
                     case EffectKind.Discard:
                         if (Me.Hand.Count > 0)
                         {
-                            bool upTo = f.Text.Contains("up to", StringComparison.OrdinalIgnoreCase) || f.Text.Contains("any number", StringComparison.OrdinalIgnoreCase);
+                            // "Discard up to two cards", "discard any number of cards": your pick. "Any number of target players each discard a card"
+                            // (Ral's −1): that's players, and each discards exactly one.
+                            bool upTo = System.Text.RegularExpressions.Regex.IsMatch(f.Text, @"\bdiscards? (?:up to \w+|any number of) cards?", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                             _discardDown = Math.Min(f.N, Me.Hand.Count);
                             _discardCount = 0;
                             _afterDiscard = null;
-                            _discardWhy = upTo ? $"{c.ShownName}: click up to {_discardDown} card{(_discardDown == 1 ? "" : "s")} to discard, then Skip when you're done."
+                            _discardMust = !upTo;
+                            _discardWhy = upTo ? $"{c.ShownName}: click up to {_discardDown} card{(_discardDown == 1 ? "" : "s")} to discard, then Done."
                                                : $"{c.ShownName}: click {_discardDown} card{(_discardDown == 1 ? "" : "s")} to discard.";
                             Render();
                         }
@@ -962,20 +1119,25 @@ namespace BreakersOfE.Views.Playtest
                         {
                             // "Put a card from your hand on the bottom of your library" (Mordenkainen): your hand in a window, click the card(s).
                             bool bottom = f.What == "bottom";
+                            bool may = f.Text.StartsWith("You may", StringComparison.OrdinalIgnoreCase);   // Manhole Missile: none is fine
                             int need = Math.Min(Math.Max(1, f.N), Me.Hand.Count);
                             Render();
                             var dlg = new CardPickWindow(this, $"{c.ShownName}: {(bottom ? "on the bottom" : "on top")} of your library",
-                                $"Pick {need} card{(need == 1 ? "" : "s")} from your hand to put on the {(bottom ? "bottom" : "top")} of your library.",
-                                Me.Hand.ToList(), need, need, need > 1 ? (bottom ? "The first one you pick goes to the bottom first." : "The first one you pick ends up on top.") : "");
+                                may ? $"You may pick {need} card{(need == 1 ? "" : "s")} from your hand to put on the {(bottom ? "bottom" : "top")} of your library (none is fine)."
+                                    : $"Pick {need} card{(need == 1 ? "" : "s")} from your hand to put on the {(bottom ? "bottom" : "top")} of your library.",
+                                Me.Hand.ToList(), may ? 0 : need, need, need > 1 ? (bottom ? "The first one you pick goes to the bottom first." : "The first one you pick ends up on top.") : "");
                             if (dlg.ShowDialog() == true)
                             {
                                 var chosen = dlg.Picked.Select(id => Me.Find(id)).Where(o => o != null).Select(o => o!).ToList();
                                 if (!bottom) chosen.Reverse();                                   // the first picked ends up on top
                                 foreach (var o in chosen) _game.Move(o, Zone.Library, bottom ? Place.Bottom : Place.Top);
+                                _game.LastDid = chosen.Count > 0;                                // "If you do, draw a card" reads this
                                 Render();
                             }
+                            else if (may) _game.LastDid = false;
                             else _game.Note($"{c.ShownName}: put {need} card{(need == 1 ? "" : "s")} from your hand on the {(bottom ? "bottom" : "top")} of your library yourself.");
                         }
+                        else if (f.Text.StartsWith("You may", StringComparison.OrdinalIgnoreCase)) _game.LastDid = false;   // no card to put back
                         break;
                     case EffectKind.Token:
                         _game.Note($"Make it yourself: {f.N} × {f.Token?.Describe} (Tokens ▾ → Any Token…): the card pool has no token that matches.");
@@ -985,20 +1147,89 @@ namespace BreakersOfE.Views.Playtest
                         break;
                 }
             }
+            // The rest of the card waits for the choice just asked (printed order): it goes on once that's answered.
+            var cont = left.FirstOrDefault(f => f.Kind == EffectKind.Continue);
+            Action? then = cont == null ? null : () => RunRest(cont);
             // Edicts with a choice: each player chooses what they sacrifice, one after the other.
-            ChooseSacrifices(left.Where(f => f.Kind == EffectKind.OpponentSacrifices && f.Choices != null).ToList(), 0);
+            var sacAsks = left.Where(f => f.Kind == EffectKind.OpponentSacrifices && f.Choices != null).ToList();
+            if (then != null && sacAsks.Count > 0) { ChooseSacrifices(sacAsks, 0, then); then = null; }
+            else ChooseSacrifices(sacAsks, 0);
+            if (then != null && _discardDown > 0)
+            {
+                // Your own discard is clicked in the hand: the rest goes on once it's done.
+                var before = _afterDiscard;
+                _afterDiscard = () => { before?.Invoke(); RunRest(cont!); };
+                then = null;
+            }
             // The last time counter came off a suspended card (Greater Gargadon): it's cast now.
             if (_game.SuspendReady.Count > 0) Dispatcher.BeginInvoke(new Action(AskSuspended), System.Windows.Threading.DispatcherPriority.Background);
-            NextMode(c);                                                     // "choose two": the next mode
+            if (then != null) then();
+            else if (cont == null) NextMode(c);                              // "choose two": the next mode
+        }
+
+        /// <summary>
+        /// Whether an ability goes on the stack: an activated ability (its own costs: {T}, mana, loyalty, sacrifice …) while spells go
+        /// on the stack too (⚙ Table). Mana abilities don't (they're not on the stack), nor what's done from a reminder.
+        /// </summary>
+        private bool UsesStack(GameCard c, Ability a) =>
+            S.StackFirst && S.UseAbilities == AbilityUse.Do && !a.Continued && (a.CostText.Length > 0 || a.Triggered) &&
+            a.Kind is AbilityKind.Activated or AbilityKind.Loyalty or AbilityKind.Equip or AbilityKind.Cycling &&
+            !(a.Effects.Count > 0 && a.Effects.All(e => e.Kind == EffectKind.Mana)) &&
+            _game.Seats[c.Seat].ZoneOf(c) is Zone.Battlefield or Zone.Hand or Zone.Graveyard;
+
+        /// <summary>An ability on the stack resolves: it leaves the stack and does what it says (its costs were paid as it was activated).</summary>
+        private void ResolveAbilityItem(GameCard item)
+        {
+            int mark = _game.UndoMark;
+            _resolveMark = mark;                                             // joined with what it asks (Render, once it's answered)
+            var sa = _game.StackAbility(item);
+            _game.RemoveAbilityItem(item);
+            if (sa is not { } r) { _game.Note($"{item.ShownName}: the table can't find what it does any more (do it yourself)."); Render(); return; }
+            RunAbility(r.Source, r.Ability, r.Target, r.X, null, r.Spread, r.Target2, resolving: true);
+            _game.JoinUndoSince(mark);
+            Render();
+        }
+
+        /// <summary>The undo mark of the ability item resolving now (-1: none): its follow-up choices join its Undo.</summary>
+        private int _resolveMark = -1;
+
+        /// <summary>What's left of a card after a choice was answered: done now, in printed order.</summary>
+        private void RunRest(Game.AbilityFollowUp cont)
+        {
+            if (_game.Continue(cont) is not { } r) { Render(); return; }
+            RunAbility(r.Source, r.More, r.Target, r.X, null, null, r.Target2);
+            Render();
+        }
+
+        /// <summary>
+        /// "Target opponent discards three cards" (Cruel Ultimatum): their hand in a window, and that player picks exactly
+        /// that many (all of it when they have fewer).
+        /// </summary>
+        private void DiscardWindow(GameCard source, Seat who, int count, string text)
+        {
+            if (who.Hand.Count == 0) { _game.Note($"{who.Name}'s hand is empty: nothing to discard."); return; }
+            int need = Math.Min(Math.Max(1, count), who.Hand.Count);
+            bool upTo = text.Contains("up to", StringComparison.OrdinalIgnoreCase);
+            Render();
+            var dlg = new CardPickWindow(this, $"{source.ShownName}: {who.Name} discards",
+                $"{text.Replace("~", source.ShownName)}. {who.Name} picks {(upTo ? "up to " : "")}{need} card{(need == 1 ? "" : "s")} from {(who.IsYou ? "your" : "their")} hand.",
+                who.Hand.ToList(), upTo ? 0 : need, need, must: !upTo);
+            if (dlg.ShowDialog() == true)
+            {
+                foreach (var id in dlg.Picked)
+                    if (who.Find(id) is { } d) _game.Move(d, Zone.Graveyard);
+            }
+            else if (!upTo) _game.Note($"{source.ShownName}: {who.Name} still discards {need} card{(need == 1 ? "" : "s")} (do it from their hand).");
+            Render();
         }
 
         /// <summary>"Each opponent sacrifices a creature": the player picks which (a menu of the ones that qualify), then the next player.</summary>
-        private void ChooseSacrifices(List<Game.AbilityFollowUp> asks, int index)
+        private void ChooseSacrifices(List<Game.AbilityFollowUp> asks, int index, Action? then = null)
         {
-            if (index >= asks.Count) return;
+            if (index >= asks.Count) { then?.Invoke(); return; }
             var f = asks[index];
             var choices = f.Choices!.Select(id => _game.FindAny(id)).Where(o => o != null).Select(o => o!).ToList();
-            if (choices.Count == 0 || f.Seat < 0 || f.Seat >= _game.Seats.Count) { ChooseSacrifices(asks, index + 1); return; }
+            if (choices.Count == 0 || f.Seat < 0 || f.Seat >= _game.Seats.Count) { ChooseSacrifices(asks, index + 1, then); return; }
             var who = _game.Seats[f.Seat];
             var m = new ContextMenu { Placement = PlacementMode.MousePoint };
             m.Items.Add(new MenuItem { Header = $"{(who.IsYou ? "You choose" : who.Name + " chooses")} what to sacrifice ({f.Text})", IsEnabled = false });
@@ -1021,14 +1252,14 @@ namespace BreakersOfE.Views.Playtest
                     {
                         var rest = f with { N = f.N - 1, Choices = f.Choices!.Where(id => id != pick.Id).ToList() };
                         asks[index] = rest;
-                        ChooseSacrifices(asks, index);
+                        ChooseSacrifices(asks, index, then);
                     }
-                    else ChooseSacrifices(asks, index + 1);
+                    else ChooseSacrifices(asks, index + 1, then);
                 };
                 m.Items.Add(mi);
             }
             m.Items.Add(new Separator());
-            m.Items.Add(Item("They'll do it themselves", () => ChooseSacrifices(asks, index + 1)));
+            m.Items.Add(Item("They'll do it themselves", () => ChooseSacrifices(asks, index + 1, then)));
             m.IsOpen = true;
         }
 
@@ -1056,9 +1287,20 @@ namespace BreakersOfE.Views.Playtest
             string dest = m.Groups[4].Value.ToLowerInvariant();
             Render();
             if (fits.Count == 0) { _game.Note($"{source.ShownName}: no {what} card in your library."); return true; }
-            var dlg = new CardPickWindow(this, $"{source.ShownName}: search your library", $"Only the {what} cards it allows. They go {dest}.", fits, 0, max);   // a search may find nothing (your call)
-            if (dlg.ShowDialog() != true || dlg.Picked.Count == 0) { _game.Note($"{source.ShownName}: nothing found (your call)."); return true; }
-            foreach (var id in dlg.Picked)
+            List<int> picked;
+            if (fits.Select(o => o.Card.Name).Distinct().Count() == 1)
+            {
+                // Only one kind of card it can find (a basic Plains, Loyal Warhound): no choice to make, so the table takes it.
+                picked = fits.Take(max).Select(o => o.Id).ToList();
+                _game.Note($"{source.ShownName}: found {(picked.Count == 1 ? "a" : picked.Count.ToString())} {fits[0].ShownName} (the only kind it can find); {(picked.Count == 1 ? "it goes" : "they go")} {dest}.");
+            }
+            else
+            {
+                var dlg = new CardPickWindow(this, $"{source.ShownName}: search your library", $"Only the {what} cards it allows. They go {dest}.", fits, 0, max);   // a search may find nothing (your call)
+                if (dlg.ShowDialog() != true || dlg.Picked.Count == 0) { _game.Note($"{source.ShownName}: nothing found (your call)."); return true; }
+                picked = dlg.Picked.ToList();
+            }
+            foreach (var id in picked)
             {
                 if (Me.Find(id) is not { } o) continue;
                 if (dest.StartsWith("onto the battlefield")) { var at = SpotFor(o); _game.Move(o, Zone.Battlefield, Place.Top, at.X, at.Y, tapped: dest.EndsWith("tapped")); }
@@ -1095,6 +1337,10 @@ namespace BreakersOfE.Views.Playtest
                 if (have == string.Concat(colors.OrderBy(ch => ch))) score += 5; else if (colors.Length > 0) return -1;
                 if (spec.With.Length > 0) score += text.Contains(spec.With.Split(' ')[0], StringComparison.OrdinalIgnoreCase) ? 4 : -3;
                 else if (text.Trim().Length == 0 || text.StartsWith("(")) score += 2;                 // a plain token for a plain description
+                // A two-sided token ("Vampire // Treasure") matched by its other side: a one-sided Treasure first. And a colored
+                // token for a colorless one with no size ("two Treasure tokens"): not it.
+                if (name.Contains(" // ")) score -= 4;
+                if (colors.Length == 0 && have.Length > 0 && spec.Power.Length == 0) score -= 3;
                 return score;
             }
 

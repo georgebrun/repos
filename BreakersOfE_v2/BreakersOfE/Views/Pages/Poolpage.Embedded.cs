@@ -178,9 +178,31 @@ namespace BreakersOfE.Views.Pages
                     return;
                 }
             }
+            // Already the one selected (it was picked here earlier, then a card in the page's other table): no selection change
+            // comes, so say it was picked again, for the card panel (GitHub issue #5).
+            bool again = PoolGrid.SelectedItems.Count == 1 && Equals(PoolGrid.SelectedItem, card);
             PoolGrid.SelectedItem = card;
             _galleryAnchor = card;
+            if (again) SelectedCardChanged?.Invoke(card);
         }
+
+        /// <summary>
+        /// A grid row clicked that's already the only one selected: no selection change comes, so the Edit page's card panel
+        /// is told again (two tables on one page: the other table's card may be showing). GitHub issue #5.
+        /// </summary>
+        private void PoolGrid_ClickedSelectedRow(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            if (SelectedCardChanged == null || System.Windows.Input.Keyboard.Modifiers != System.Windows.Input.ModifierKeys.None) return;
+            if (ItemsControl.ContainerFromElement(PoolGrid, e.OriginalSource as DependencyObject) is not DataGridRow row) return;
+            if (_selectedAtDown != null && Equals(_selectedAtDown, row.Item) && PoolGrid.SelectedItems.Count == 1 && Equals(PoolGrid.SelectedItem, row.Item))
+                SelectedCardChanged.Invoke(row.Item);
+        }
+
+        /// <summary>The row that was the only one selected as the mouse went down (a click that changes the selection reports itself).</summary>
+        private object? _selectedAtDown;
+
+        private void PoolGrid_MouseDownSelected(object sender, System.Windows.Input.MouseButtonEventArgs e) =>
+            _selectedAtDown = PoolGrid.SelectedItems.Count == 1 ? PoolGrid.SelectedItem : null;
 
         /// <summary>Right-click a tile: it joins the selection unless it's already in it (like grid rows).</summary>
         private void GalleryCardRightClicked(object card)
@@ -262,7 +284,8 @@ namespace BreakersOfE.Views.Pages
             }
             _pendingSelect = select;
             _pendingFallback = fallback;
-            _vm.LoadRows($"Deck — {deck.Name}", deck.Cards.Cast<object>().ToList(),
+            // "Deck": the deck picker above already names it (no need to say it twice).
+            _vm.LoadRows("Deck", deck.Cards.Cast<object>().ToList(),
                          deck.Cards.Count == 1 ? "line" : "lines");
             if (!same)
             {

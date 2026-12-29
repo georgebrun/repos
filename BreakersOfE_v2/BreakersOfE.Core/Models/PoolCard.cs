@@ -197,6 +197,12 @@ namespace BreakersOfE.Models
     {
         /// <summary>The mana it can make (Scryfall "produced_mana"): "BCU" for Talisman of Dominance; "" = none, or not filled yet. Paper pool only.</summary>
         public string ProducedMana { get; set; } = string.Empty;
+
+        /// <summary>
+        /// The name printed on this printing when it isn't the card's own (Scryfall "flavor_name"): Fatal Push printed as
+        /// "Battle at the Big Bridge", a Secret Lair or Godzilla card. "" = printed with its own name. Paper pool only.
+        /// </summary>
+        public string FlavorName { get; set; } = string.Empty;
     }
 
     /// <summary>

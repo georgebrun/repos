@@ -2,7 +2,7 @@
 > Jump to a card, or show only the cards you want.
 
 ## Search
-The **Search:** box at the top of a table looks for card **names that start with** what you type. It selects the first match and scrolls it into view; it never hides rows. In the Sets and Decks pages it jumps to the first set or deck whose name starts with the text.
+The **Search:** box at the top of a table looks for card **names that start with** what you type (a printing's own printed name counts too: "Battle at the Big Bridge" finds that Fatal Push). It selects the first match and scrolls it into view; it never hides rows. In the Sets and Decks pages it jumps to the first set or deck whose name starts with the text.
 
 ## Column filters (the funnels)
 Each column header has a funnel. Click it to open **Filter: (column)**:

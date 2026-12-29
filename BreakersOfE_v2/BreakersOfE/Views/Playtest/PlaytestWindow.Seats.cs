@@ -111,7 +111,7 @@ namespace BreakersOfE.Views.Playtest
             {
                 _viewSeat = seat;
                 _selectedId = _hoverId = _oppHoverId = 0;
-                _discardDown = 0;
+                _discardDown = 0; _discardWhy = ""; _discardMust = false;
                 _handScroll = 0;
                 HoverLayer.Children.Clear();
                 ActionLayer.Children.Clear();

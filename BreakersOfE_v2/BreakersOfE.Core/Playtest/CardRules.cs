@@ -13,6 +13,18 @@ namespace BreakersOfE.Playtest
     /// </summary>
     public static class CardRules
     {
+        /// <summary>
+        /// "You may have ~ enter as a copy of any creature on the battlefield" (Clone): the kind of permanent it can copy
+        /// ("creature", "artifact", "enchantment", "permanent", "land"), or null when it doesn't say so.
+        /// </summary>
+        public static string? EntersAsCopy(GameCard c)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(c.ShownText ?? "",
+                @"\bYou may have (?:~|this \w+|" + System.Text.RegularExpressions.Regex.Escape(c.ShownName) + @") enter(?: the battlefield)? as a copy of (?:any|a|an) (?:other )?(creature|artifact|enchantment|permanent|land|planeswalker)",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            return m.Success ? m.Groups[1].Value.ToLowerInvariant() : null;
+        }
+
         private const RegexOptions I = RegexOptions.IgnoreCase;
         private const string Num = @"(a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d+|X)";
 
@@ -103,6 +115,9 @@ namespace BreakersOfE.Playtest
         }
 
         /// <summary>Evolve (the keyword line, as "Evolve" alone or with other keywords).</summary>
+        /// <summary>"Rebound" (an instant or sorcery cast from the hand is exiled as it resolves, cast again next upkeep).</summary>
+        public static bool HasRebound(GameCard c) => Lines(c).Any(l => Regex.IsMatch(l, @"^Rebound\b", I));
+
         public static bool HasEvolve(GameCard c) => Lines(c).Any(l => Regex.IsMatch(l, @"^(?:[\w ]+, )*Evolve\b", I));
 
         /// <summary>

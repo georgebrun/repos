@@ -23,7 +23,11 @@ namespace BreakersOfE.Views.Playtest
 
         private void AddKeywordBadges(Grid grid, GameCard c, double w, double h)
         {
-            var keywords = Keywords.For(c, _game.Seats[c.Seat], _game.Seats, _game.ActiveSeat);
+            // Any permanent (a land given hexproof and indestructible, an artifact …), not just creatures; and what changed this
+            // turn that isn't a keyword: a new color (Cerulean Wisps), a copy that isn't legendary (Quantum Misalignment).
+            var keywords = c.FaceDown ? c.TempKeywords.ToList() : Keywords.For(c, _game.Seats[c.Seat], _game.Seats, _game.ActiveSeat);
+            if (c.ColorNow.Length > 0) keywords.Insert(0, char.ToUpperInvariant(c.ColorNow[0]) + c.ColorNow[1..] + " (this turn)");
+            if (c.NotLegendary) keywords.Add("Not legendary");
             double size = Math.Clamp(w * 0.075, 8.5, 14);
             if (keywords.Count > 0)
             {
@@ -35,7 +39,7 @@ namespace BreakersOfE.Views.Playtest
                 };
                 const int most = 5;
                 foreach (var k in keywords.Take(keywords.Count > most ? most - 1 : most))
-                    list.Children.Add(KeywordPill(Short(k), size, Color.FromArgb(225, 25, 25, 25)));
+                    list.Children.Add(KeywordPill(Short(k), size, PillColor(k)));
                 if (keywords.Count > most)
                     list.Children.Add(KeywordPill($"+{keywords.Count - (most - 1)} more", size, Color.FromArgb(225, 25, 25, 25)));
                 grid.Children.Add(list);
@@ -50,6 +54,19 @@ namespace BreakersOfE.Views.Playtest
                 grid.Children.Add(zz);
             }
         }
+
+        /// <summary>Most pills are dark; a color change is tinted that color, and losing abilities stands out.</summary>
+        private static Color PillColor(string k) => k.Split(' ')[0].ToLowerInvariant() switch
+        {
+            "white" => Color.FromArgb(235, 150, 140, 100),
+            "blue" => Color.FromArgb(235, 30, 90, 170),
+            "black" => Color.FromArgb(235, 70, 50, 80),
+            "red" => Color.FromArgb(235, 170, 40, 30),
+            "green" => Color.FromArgb(235, 30, 120, 50),
+            "colorless" => Color.FromArgb(235, 110, 110, 110),
+            "lost" or "not" => Color.FromArgb(235, 120, 60, 20),
+            _ => Color.FromArgb(225, 25, 25, 25),
+        };
 
         private static Border KeywordPill(string text, double size, Color back) => new()
         {

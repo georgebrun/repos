@@ -160,6 +160,15 @@ namespace BreakersOfE.Services
                 Bucket(_bySetName, (set, key)).Add(p);
                 Bucket(_byName, key).Add(p);
             }
+            // The name printed on this printing when it isn't the card's own ("Battle at the Big Bridge"): found by it too.
+            if (p.Table == CollectionEditService.CardsTable && PrintedNames.For(p.ScryfallId) is { Length: > 0 } printed)
+                foreach (var key in NameKeys(printed))
+                {
+                    var inSet = Bucket(_bySetName, (set, key));
+                    if (!inSet.Contains(p)) inSet.Add(p);
+                    var any = Bucket(_byName, key);
+                    if (!any.Contains(p)) any.Add(p);
+                }
         }
 
         private static List<PoolPrinting> Bucket<TKey>(Dictionary<TKey, List<PoolPrinting>> d, TKey key) where TKey : notnull

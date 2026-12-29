@@ -4,6 +4,8 @@
 ## The card panel
 Click a card in any table to see it in the panel on the left: the picture, name, mana cost, type, set, collector number, rarity, power and toughness (or loyalty / defense), rules and flavor text, artist, the finishes it comes in (**AVAILABLE AS**), today's prices and the decks you use it in.
 
+**Printed as:** some printings carry a name of their own on the card (Fatal Push printed as "Battle at the Big Bridge", Secret Lair and Godzilla cards). The panel and the card window say so at the top of the flavor text: **Printed as "…"**, with the card's own name. It comes from Scryfall with **Update Database**.
+
 **TAGS** says what the card does, like ramp, removal or card draw: Scryfall's card tags, downloaded with Update Database. Hover a tag for what it means.
 
 **SALT** is the card's score on EDHREC's yearly salt vote (0–4: how much Commander players dislike playing against it) and its rank, or **Low** when it's milder than the list BoE keeps.

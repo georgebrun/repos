@@ -41,6 +41,7 @@ namespace BreakersOfE.Data
             e.ToTable("OnlineCards");
             e.Ignore(c => c.TokenIds);        // token links: paper pool only (for now)
             e.Ignore(c => c.ProducedMana);    // the mana it makes: paper pool only (the playtest table)
+            e.Ignore(c => c.FlavorName);      // a printing's other printed name: paper pool only
             e.HasIndex(c => c.ScryfallId).IsUnique();
             e.HasIndex(c => c.Name);
             e.HasIndex(c => c.IsOnMtgo);

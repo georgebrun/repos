@@ -9,7 +9,7 @@
 5. Check the preview. Each line says **Ready**, **Check** (several printings fit: one is picked, change it if needed), or why it's left out. You can change a line's **Printing** and **Finish**. **Show only lines that need attention** hides the ready ones.
 6. Click **Import** and confirm.
 
-A text list has one card per line, like: 4 Lightning Bolt (M10) 146 *F*. The set, number and finish are optional; *F* means foil and *E* etched. Headers such as Commander, Sideboard and Tokens are understood; Maybeboard lines are skipped.
+A text list has one card per line, like: 4 Lightning Bolt (M10) 146 *F*. A card can also go by the name printed on a printing of its own ("Battle at the Big Bridge" for that Fatal Push, Secret Lair and Godzilla names): it's found as that printing. The set, number and finish are optional; *F* means foil and *E* etched. Headers such as Commander, Sideboard and Tokens are understood; Maybeboard lines are skipped.
 
 **Undo Last Import** takes the last import back.
 

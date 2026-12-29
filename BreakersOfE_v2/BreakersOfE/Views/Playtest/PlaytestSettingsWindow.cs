@@ -280,6 +280,17 @@ namespace BreakersOfE.Views.Playtest
             assistTab.Children.Add(Heading("MANA"));
             assistTab.Children.Add(Check("Tapping a land or mana stone adds its mana to my pool (a choice asks which)", S.TapForMana, v => S.TapForMana = v));
             assistTab.Children.Add(Check("Ask what to tap when I play a card (a suggestion is ticked; Skip plays it unpaid)", S.AskToPay, v => S.AskToPay = v));
+            var payRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 4) };
+            payRow.Children.Add(new TextBlock { Text = "Can't pay a cast", Width = 150, VerticalAlignment = VerticalAlignment.Center });
+            var payBox = new ComboBox { Width = 330 };
+            var payChoices = new[] { (CantPayCast.NotCast, "It isn't cast: back to the hand, nothing tapped (the rules)"), (CantPayCast.ToGraveyard, "Mana spent, the spell goes to the graveyard (house rule)") };
+            foreach (var (_, label) in payChoices) payBox.Items.Add(label);
+            payBox.SelectedIndex = Math.Max(0, Array.FindIndex(payChoices, x => x.Item1 == S.CantPay));
+            payBox.SelectionChanged += (_, _) => { S.CantPay = payChoices[Math.Max(0, payBox.SelectedIndex)].Item1; Save(); };
+            payRow.Children.Add(payBox);
+            assistTab.Children.Add(payRow);
+            assistTab.Children.Add(Hint("When the pay window comes up short. The rules: Pay is greyed out until it's covered, and Cancel leaves the spell in your hand. " +
+                                        "House rule (some groups play this way): Pay spends what you ticked and the spell goes to the graveyard, as if countered."));
             assistTab.Children.Add(Check("Test log: show how each ability was read, and save each game's log to \"Playtest Logs\" in the data folder", S.TestLog, v => S.TestLog = v));
             assistTab.Children.Add(Heading("REMINDERS"));
             assistTab.Children.Add(Check("Remind me of \"at the beginning of …\" cards as the steps come", S.ShowReminders, v => S.ShowReminders = v));

@@ -21,6 +21,7 @@ namespace BreakersOfE.Playtest
             // Until end of turn, from abilities (not read from rules text as keywords):
             "Undying", "Persist", "Fear", "Intimidate", "Shadow", "Forestwalk", "Islandwalk", "Swampwalk", "Mountainwalk", "Plainswalk",
             "Can't be blocked", "Can't block", "Can't attack", "Regenerate", "Must attack", "Must block", "Must be blocked", "Lure",
+            "Can attack", "No combat damage",
         };
 
         /// <summary>The keyword a piece of text starts with ("ward {2}" → "Ward"; "protection from red" → "Protection"), or null.</summary>
@@ -69,6 +70,8 @@ namespace BreakersOfE.Playtest
         /// </summary>
         public static List<string> For(GameCard c, Seat owner, IEnumerable<Seat> seats, int activeSeat = -1)
         {
+            // "Loses all abilities" (Humble): no keywords of its own or from others; only what it gains after (kept simple: none).
+            if (c.LostAbilities) return new List<string> { GameCard.LostAll };
             var has = new HashSet<string>(Printed(c.ShownText), StringComparer.OrdinalIgnoreCase);
             foreach (var k in c.TempKeywords) has.Add(k);                                   // "gains flying until end of turn"
             foreach (var (kind, n) in c.Counters)

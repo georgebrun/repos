@@ -25,7 +25,7 @@ namespace BreakersOfE.Views.Playtest
         private readonly string _restWord;
 
         /// <summary>Kept on top, the first one on top.</summary>
-        internal IReadOnlyList<int> Top => _top;
+        internal IReadOnlyList<int> TopCards => _top;                 // (not "Top": that's the window's own position)
 
         /// <summary>To the bottom (scry, in the order sent) or the graveyard (surveil).</summary>
         internal IReadOnlyList<int> Rest => _rest;

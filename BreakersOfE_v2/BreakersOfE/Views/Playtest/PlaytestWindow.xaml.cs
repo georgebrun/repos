@@ -59,6 +59,8 @@ namespace BreakersOfE.Views.Playtest
             WindowTitleBar.Title = $"Playtest — {deck.Name} (work in progress)";
             DeckText.Text = deck.Name;
             PreviewKeyDown += Window_PreviewKeyDown;
+            // R, Space and the other keys need the keyboard in this window: after a pay window or a message closes, nothing in it may have it.
+            Activated += (_, _) => Dispatcher.BeginInvoke(new Action(KeepKeys), System.Windows.Threading.DispatcherPriority.Input);
             PreviewMouseMove += Window_PreviewMouseMove;
             PreviewMouseLeftButtonDown += Window_PreviewMouseLeftButtonDown;
             HandArea.MouseMove += HandArea_MouseMove;
@@ -143,7 +145,7 @@ namespace BreakersOfE.Views.Playtest
             _game.ManaEmpties = S.ManaEmpties;
             _game.Changed += Render;
             _hoverId = _selectedId = _lastPlayedId = 0;
-            _discardDown = 0;
+            _discardDown = 0; _discardWhy = ""; _discardMust = false;
             _handScroll = 0;
             _oppHoverId = 0;
             _portraitBadge = "\0";
@@ -353,6 +355,13 @@ namespace BreakersOfE.Views.Playtest
             if (_game == null || _game.Seats.Count == 0) return;
             if (_holdTable) return;
             if (_drag?.Started == true) return;          // not mid-drag: the dragged card's place would jump
+            // An ability that resolved with a choice to make (Ral's −1: the discard): once nothing is left to answer,
+            // its resolution and the choice are one Undo (back on the stack), then the next Undo takes back activating it.
+            if (_resolveMark >= 0 && _discardDown == 0 && _pick == null && _pendingAbility == null)
+            {
+                _game.JoinUndoSince(_resolveMark);
+                _resolveMark = -1;
+            }
             _visuals.Clear();
             if (_selectedId != 0 && Find(_selectedId) == null) _selectedId = 0;    // gone (a token left, or Undo)
             RenderField();
@@ -376,6 +385,11 @@ namespace BreakersOfE.Views.Playtest
             RenderStack();
             CheckCombos();
             QueueSeatCheck();
+            if (!_askingLegend && _game.LegendClashes().Count > 0)
+            {
+                _askingLegend = true;
+                Dispatcher.BeginInvoke(new Action(AskLegendRule), System.Windows.Threading.DispatcherPriority.Background);
+            }
             BtnUndo.IsEnabled = _game.CanUndo;
             BtnUndo.ToolTip = _game.CanUndo ? $"Undo: {_game.UndoWhat} (Ctrl+Z)" : "Nothing to undo (Ctrl+Z)";
             BtnTokens.ToolTip = Me.Tokens.Count > 0
@@ -383,6 +397,7 @@ namespace BreakersOfE.Views.Playtest
                 : "Make a token: Any Token… finds any token in the card pool (Suggested Tokens… on the deck page fills this deck's list)";
             // The action bar goes beside the selected card once the new pictures are laid out.
             Dispatcher.BeginInvoke(new Action(PlaceActionBar), System.Windows.Threading.DispatcherPriority.Loaded);
+            Dispatcher.BeginInvoke(new Action(KeepKeys), System.Windows.Threading.DispatcherPriority.Input);
             // The grown card under the mouse follows the redraw (or goes, when the mouse has moved off).
             Dispatcher.BeginInvoke(new Action(() =>
             {
@@ -432,7 +447,8 @@ namespace BreakersOfE.Views.Playtest
             }
             // Tags along the bottom of the picture: token, face down, land · creature, owner, combat.
             var tags = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(w * 0.05, h * 0.455, w * 0.05, 0), IsHitTestVisible = false };
-            if (!hidden && c.IsToken) tags.Children.Add(PicTag("TOKEN", Color.FromArgb(225, 30, 30, 30), w));
+            if (!hidden && c.IsToken && !c.IsAbilityItem) tags.Children.Add(PicTag("TOKEN", Color.FromArgb(225, 30, 30, 30), w));
+            if (c.IsAbilityItem) tags.Children.Add(PicTag("ABILITY", Color.FromArgb(225, 0x2F, 0x6F, 0xDE), w));   // an ability on the stack, not a token
             if (c.FaceDown && !hidden) tags.Children.Add(PicTag("FACE DOWN", Color.FromArgb(225, 30, 30, 30), w));
             bool animated = c.Animated.Length > 0;
             if (!hidden && !c.FaceDown && animated && c.FaceType(c.BackUp ? 1 : 0).Contains("Land", StringComparison.OrdinalIgnoreCase))
@@ -458,14 +474,30 @@ namespace BreakersOfE.Views.Playtest
                         : "With its counters"));
             }
             // A planeswalker's loyalty (a battle's defense) over its printed box, as it is now.
-            if (!hidden && !c.FaceDown && walkerBox && (c.Counters.ContainsKey(boxKind) || c.EntersWith != null))
+            // In the hand, library or graveyard it has no counters: the printed box shows as it is, no badge (it read 0).
+            if (!hidden && !c.FaceDown && walkerBox && _game.Seats[c.Seat].ZoneOf(c) == Zone.Battlefield && (c.Counters.ContainsKey(boxKind) || c.EntersWith != null))
             {
                 int now = c.Counters.GetValueOrDefault(boxKind);
                 int printed = c.EntersWith?.Count ?? now;
                 grid.Children.Add(BoxBadge(now.ToString(), now - printed, w, h, $"{boxKind}: {now} (printed {printed})"));
             }
-            if (!hidden && !c.FaceDown && S.ShowKeywords && c.IsCreatureNow && Me.ZoneOf(c) == Zone.Battlefield)
+            if (!hidden && S.ShowKeywords && _game.Seats[c.Seat].ZoneOf(c) == Zone.Battlefield && (!c.FaceDown || c.Counters.Count > 0 || c.TempKeywords.Count > 0))
                 AddKeywordBadges(grid, c, w, h);
+            // Damage being divided ("8 damage divided as you choose", Chandra's −4): what each target would take, and whether it dies.
+            if (!hidden && _spread != null && _spreadDivided && _spreadWord == "damage" && _spread.Where(t => t.Target == c.Id).Sum(t => t.Amount) is int share && share > 0)
+            {
+                bool walker = !c.IsCreatureNow && c.Counters.ContainsKey("Loyalty");
+                int left = walker ? c.Counters.GetValueOrDefault("Loyalty") : (c.ToughnessNow ?? 0) - c.Damage;
+                bool dies = share >= left && !Keywords.For(c, _game.Seats[c.Seat], _game.Seats, _game.ActiveSeat).Contains("Indestructible") || walker && share >= left;
+                grid.Children.Add(new Border
+                {
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, h * 0.30, 0, 0),
+                    Padding = new Thickness(7, 2, 7, 3), CornerRadius = new CornerRadius(6), BorderBrush = Brushes.White, BorderThickness = new Thickness(1),
+                    Background = new SolidColorBrush(dies ? Color.FromArgb(245, 180, 30, 30) : Color.FromArgb(245, 150, 90, 20)),
+                    Child = new TextBlock { Text = dies ? $"{share} · dies" : $"{share} · lives", Foreground = Brushes.White, FontWeight = FontWeights.Bold, FontSize = Math.Max(11, w * 0.11) },
+                    ToolTip = dies ? $"{share} damage: enough to destroy it" : $"{share} damage: it survives ({left} needed)",
+                });
+            }
             double angle = (c.Tapped ? 90 : 0) + (c.Flipped ? 180 : 0);
             if (angle != 0) grid.RenderTransform = new RotateTransform(angle, w / 2, h / 2);
             grid.Tag = c.Id;
@@ -543,6 +575,16 @@ namespace BreakersOfE.Views.Playtest
             Field.Children.Clear();
             double w = CardW, h = CardH;
             double fw = Math.Max(1, Field.ActualWidth - w), fh = Math.Max(1, Field.ActualHeight - h);
+            // A land that stepped out of its pile (tapped, hexproof, a counter …) still sits where the pile is: drawn beside it
+            // instead, so no card covers another.
+            var placed = new List<(double X, double Y)>();
+            (double X, double Y) Free(double x, double y)
+            {
+                for (int k = 0; k < 30 && placed.Any(p => Math.Abs(p.X - x) < w * 0.5 && Math.Abs(p.Y - y) < h * 0.5); k++)
+                    x = x + w * 1.12 > fw ? Math.Max(0, x - w * 1.12 * (k + 1)) : x + w * 1.12;
+                placed.Add((x, y));
+                return (x, y);
+            }
             foreach (var group in FieldGroups())
             {
                 // What's attached to it first, so it sits behind: cascading down under the card, each
@@ -575,8 +617,10 @@ namespace BreakersOfE.Views.Playtest
                 var v = group.Count > 1 ? PileVisual(group, w, h) : CardVisual(c, w, h);
                 int merged = Me.Battlefield.Count(o => o.MergedInto == c.Id);
                 if (merged > 0 && v is Grid vg) vg.Children.Add(Badge($"MUTATED ×{merged + 1}", w, top: false));
-                Canvas.SetLeft(v, c.X * fw);
-                Canvas.SetTop(v, c.Y * fh);
+                var at = c.IsLandNow && AttachedTo(c).Count == 0 ? Free(c.X * fw, c.Y * fh) : (c.X * fw, c.Y * fh);
+                if (!(c.IsLandNow && AttachedTo(c).Count == 0)) placed.Add(at);
+                Canvas.SetLeft(v, at.Item1);
+                Canvas.SetTop(v, at.Item2);
                 Hook(v, c, Zone.Battlefield);
                 foreach (var m in group) _visuals[m.Id] = v;
                 Field.Children.Add(v);
@@ -647,7 +691,12 @@ namespace BreakersOfE.Views.Playtest
         private Ability? MustDo(Reminder r)
         {
             if (S.UseAbilities != AbilityUse.Do || r.Card.Seat != Me.Index) return null;
-            if (System.Text.RegularExpressions.Regex.IsMatch(r.Text, @"\bmay\b|\bunless\b|\bif\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return null;
+            // An "if" the table already checked before raising it (Loyal Warhound's "if an opponent controls more lands than you",
+            // landfall's "if you control seven or more lands", eminence) doesn't make it a choice: it must happen.
+            string must = System.Text.RegularExpressions.Regex.Replace(r.Text,
+                @"\bif (?:an opponent controls more lands than you|you control \w+ or more lands|\S+ is in the command zone or on the battlefield),", "",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (System.Text.RegularExpressions.Regex.IsMatch(must, @"\bmay\b|\bunless\b|\bif\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return null;
             if (Reminders.Doable(r) is not { } a || !a.Understood) return null;
             if (a.NeedsTarget || a.NeedsPlayer || a.NeedsTwoTargets || a.Choices.Count > 0) return null;
             return a;
@@ -794,6 +843,7 @@ namespace BreakersOfE.Views.Playtest
             BtnKeep.Content = "Keep (K)";
             BtnSkipDiscard.Visibility = Visibility.Collapsed;
             BtnSkipDiscard.Content = "Skip";
+            BtnSkipDiscard.ToolTip = "Pass the turn without discarding (your call)";
             BtnKeep.Visibility = BtnMulligan.Visibility = Visibility.Visible;
             if (_discardDown > 0)
             {
@@ -801,10 +851,14 @@ namespace BreakersOfE.Views.Playtest
                 MulliganBar.Visibility = Visibility.Visible;
                 MulliganButtons.Visibility = Visibility.Visible;
                 BtnKeep.Visibility = BtnMulligan.Visibility = Visibility.Collapsed;
-                BtnSkipDiscard.Visibility = Visibility.Visible;
+                // A discard an effect asks for has no Skip: the cards have to go. "Up to": Done when you've picked.
+                // The end of turn keeps Skip (Reliquary Tower, Thought Vessel: no maximum hand size).
+                BtnSkipDiscard.Visibility = _discardMust ? Visibility.Collapsed : Visibility.Visible;
+                if (_discardWhy.Length > 0 && !_discardMust) { BtnSkipDiscard.Content = "Done"; BtnSkipDiscard.ToolTip = "Keep the rest of your hand"; }
                 MulliganTitle.Text = _discardWhy.Length > 0 ? _discardWhy
                     : $"End of turn: {Me.Hand.Count} cards in hand, the most is {S.MaxHandSize}. Click {_discardDown} to discard.";
-                MulliganInfo.Text = _discardWhy.Length > 0 ? "Skip to discard them yourself (drag to the graveyard)."
+                MulliganInfo.Text = _discardMust ? "Discarding isn't optional: click the card" + (_discardDown == 1 ? "" : "s") + " in your hand."
+                    : _discardWhy.Length > 0 ? "Done when you've discarded the ones you want (none is fine)."
                     : "Or Skip if something lets you keep more (Reliquary Tower, Thought Vessel …). No maximum: ⚙ Table.";
                 return;
             }
@@ -846,6 +900,12 @@ namespace BreakersOfE.Views.Playtest
         // ── The card under the mouse ─────────────────────────────────────
         /// <summary>The card under the mouse: grown to 200% where it sits (the hand lifts its own card).</summary>
         private void ShowInPanel(GameCard? c) => ShowHover(c);
+
+        /// <summary>The window is in front but nothing in it has the keyboard (a dialog just closed): the window takes it, so the keys work.</summary>
+        private void KeepKeys()
+        {
+            if (IsActive && !IsKeyboardFocusWithin) Keyboard.Focus(this);
+        }
 
         /// <summary>The live card with this id (cards are copied by Undo, so look them up by id).</summary>
         private GameCard? Find(int id) => id == 0 || _game.Seats.Count == 0 ? null : Me.Find(id);

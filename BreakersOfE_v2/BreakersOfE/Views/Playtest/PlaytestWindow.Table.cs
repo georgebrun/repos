@@ -94,8 +94,12 @@ namespace BreakersOfE.Views.Playtest
             HandArea.Children.Clear();
             double w = CardW * 1.15, h = w / CardAspect;
             HandArea.Height = h * 0.72;                               // the rest of the cards is below the table's edge
-            int n = Me.Hand.Count;
-            HandText.Text = n == 0 ? "" : $"HAND · {n}";
+            // Exiled cards you may play this turn (Chandra, Flameshaper's +2) sit at the end of the hand, marked.
+            var playable = _game.PlayableFromExile(Me);
+            var held = HeldCards();
+            int n = held.Count;
+            string extra = playable.Count > 0 ? $" · {playable.Count} playable this turn from exile" : "";
+            HandText.Text = n == 0 ? "" : $"HAND · {Me.Hand.Count}{extra}";
             if (n == 0) { _handScroll = 0; _handStep = 0; return; }
             double room = Math.Max(w, HandArea.ActualWidth);
             double step = n == 1 ? 0 : Math.Clamp((room - w) / (n - 1), w * 0.30, w * 0.62);
@@ -104,7 +108,7 @@ namespace BreakersOfE.Views.Playtest
             {
                 _handScroll = Math.Clamp(_handScroll, 0, total - room);
                 _handStart = -_handScroll;
-                HandText.Text = $"HAND · {n} · scroll for more";
+                HandText.Text = $"HAND · {Me.Hand.Count}{extra} · scroll for more";
             }
             else
             {
@@ -116,7 +120,8 @@ namespace BreakersOfE.Views.Playtest
             double mid = (n - 1) / 2.0;
             for (int i = 0; i < n; i++)
             {
-                var c = Me.Hand[i];
+                var c = held[i];
+                bool fromExile = c.PlayableTurn == _game.Turn && Me.ZoneOf(c) == Zone.Exile;
                 double t = n == 1 ? 0 : (i - mid) / Math.Max(1, mid);          // -1 … 1 across the fan
                 double left = _handStart + i * step;
                 bool lifted = c.Id == liftId;
@@ -137,12 +142,33 @@ namespace BreakersOfE.Views.Playtest
                     v = CardVisual(c, w, h);
                     Canvas.SetLeft(v, left);
                     Canvas.SetTop(v, t * t * h * 0.10 + 4);                     // the ends of the fan sit a little lower
-                    v.RenderTransform = new RotateTransform(t * Math.Min(12, 2.4 * n), w / 2, h * 1.6);
+                    // Less turn with a big hand (6+), so each card's edge stays over its own strip.
+                    v.RenderTransform = new RotateTransform(t * (n >= 6 ? Math.Max(4, 14 - n) : Math.Min(12, 2.4 * n)), w / 2, h * 1.6);
                     Panel.SetZIndex(v, i);
                 }
                 if (Me.BottomPending > 0 || _discardDown > 0) v.Cursor = Cursors.Hand;
                 if (c.IsModal) FacePicture(c.Card, true);                       // the back's picture ready for the face choice
-                Hook(v, c, Zone.Hand);
+                if (fromExile)
+                {
+                    // Marked: a gold frame and a tag. Drag it onto the table to play it (its cost is paid as usual).
+                    var tagged = new Grid { Width = v.Width, Height = v.Height, RenderTransform = v.RenderTransform, Effect = v.Effect,
+                                            ToolTip = $"{c.ShownName}: playable this turn (exiled). Drag it onto the table to play it; its cost is paid as usual. Not played by the end of the turn, it stays in exile." };
+                    Canvas.SetLeft(tagged, Canvas.GetLeft(v));
+                    Canvas.SetTop(tagged, Canvas.GetTop(v));
+                    Panel.SetZIndex(tagged, Panel.GetZIndex(v));
+                    v.RenderTransform = null;
+                    v.Effect = null;
+                    tagged.Children.Add(v);
+                    tagged.Children.Add(new Border { BorderBrush = new SolidColorBrush(Color.FromRgb(0xE8, 0xB8, 0x30)), BorderThickness = new Thickness(3), CornerRadius = new CornerRadius(6), IsHitTestVisible = false });
+                    tagged.Children.Add(new Border
+                    {
+                        Background = new SolidColorBrush(Color.FromRgb(0xE8, 0xB8, 0x30)), CornerRadius = new CornerRadius(3), Padding = new Thickness(5, 1, 5, 1),
+                        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 6, 0, 0), IsHitTestVisible = false,
+                        Child = new TextBlock { Text = "PLAYABLE THIS TURN", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = Brushes.Black },
+                    });
+                    v = tagged;
+                }
+                Hook(v, c, fromExile ? Zone.Exile : Zone.Hand);
                 HandArea.Children.Add(v);
             }
         }
@@ -154,15 +180,19 @@ namespace BreakersOfE.Views.Playtest
         private int? LiftedHandId()
         {
             if (_drag?.Started == true || _game == null || _game.Seats.Count == 0) return null;
-            if (_hoverId != 0 && Me.Hand.Any(h => h.Id == _hoverId)) return _hoverId;
-            if (_selectedId != 0 && Me.Hand.Any(h => h.Id == _selectedId)) return _selectedId;
+            var held = HeldCards();
+            if (_hoverId != 0 && held.Any(h => h.Id == _hoverId)) return _hoverId;
+            if (_selectedId != 0 && held.Any(h => h.Id == _selectedId)) return _selectedId;
             return null;
         }
+
+        /// <summary>The cards along the hand: the hand, then the exiled cards you may play this turn (marked).</summary>
+        private List<GameCard> HeldCards() => Me.Hand.Concat(_game.PlayableFromExile(Me)).ToList();
 
         /// <summary>The mouse left the hand: the lifted card goes back into the fan (a selected one stays up).</summary>
         private void HandRow_MouseLeave(object sender, MouseEventArgs e)
         {
-            if (_drag?.Started == true || Find(_hoverId) is not { } held || Me.ZoneOf(held) != Zone.Hand) return;
+            if (_drag?.Started == true || Find(_hoverId) is not { } held || (Me.ZoneOf(held) != Zone.Hand && held.PlayableTurn != _game.Turn)) return;
             if (HandRow.IsMouseOver) return;
             _hoverId = 0;
             QueueHandRender();
@@ -204,6 +234,7 @@ namespace BreakersOfE.Views.Playtest
             Canvas.SetLeft(big, x);
             Canvas.SetTop(big, y);
             HoverLayer.Children.Add(big);
+            _grownFrom = v;
         }
 
         /// <summary>
@@ -221,6 +252,30 @@ namespace BreakersOfE.Views.Playtest
                 if (OppHovered() is { } oc && _oppVisuals.TryGetValue(oc.Id, out var ov) && PointerOn(ov)) return;    // onto their card
                 HoverLayer.Children.Clear();
             }), System.Windows.Threading.DispatcherPriority.Input);
+        }
+
+        /// <summary>The picture the grown card was made from (the card on the table, the fan, an emblem).</summary>
+        private FrameworkElement? _grownFrom;
+
+        /// <summary>
+        /// The mouse moved: a grown card whose picture isn't under the mouse any more goes (a leave WPF didn't report,
+        /// such as the picture being redrawn while the mouse moved off).
+        /// </summary>
+        private void HoverWatch()
+        {
+            // A hand card left up with the mouse elsewhere (hovered in the library window, then put into the hand): back into the fan.
+            if (_hoverId != 0 && _hoverId != _selectedId && !HandRow.IsMouseOver && HeldCards().Any(h => h.Id == _hoverId) &&
+                !(_visuals.TryGetValue(_hoverId, out var up) && PointerOn(up)))
+            {
+                _hoverId = 0;
+                QueueHandRender();
+            }
+            if (HoverLayer.Children.Count == 0) return;
+            if (_grownFrom != null && PointerOn(_grownFrom)) return;
+            if (Find(_hoverId) is { } hc && _visuals.TryGetValue(hc.Id, out var hv) && PointerOn(hv)) return;
+            if (OppHovered() is { } oc && _oppVisuals.TryGetValue(oc.Id, out var ov) && PointerOn(ov)) return;
+            HoverLayer.Children.Clear();
+            _grownFrom = null;
         }
 
         /// <summary>Is the mouse inside this card's outline on the table (whatever WPF's mouse-over says)?</summary>
@@ -241,10 +296,25 @@ namespace BreakersOfE.Views.Playtest
         // ── The message bar ──────────────────────────────────────────────
         private void BtnLogSize_Click(object sender, RoutedEventArgs e)
         {
-            bool small = LogRowDef.ActualHeight < 80;
-            LogRowDef.Height = new GridLength(small ? 220 : 40);
+            SetLogExtra(_logExtra < 40 ? 180 : 0);
             if (LogList.Items.Count > 0) LogList.ScrollIntoView(LogList.Items[^1]);
         }
+
+        /// <summary>How far the expanded message bar reaches up over the table (0: one line).</summary>
+        private double _logExtra;
+
+        /// <summary>
+        /// The message bar grows upward over the table instead of taking room from it: the table keeps its size, so the cards
+        /// keep their places and don't crowd onto each other.
+        /// </summary>
+        private void SetLogExtra(double extra)
+        {
+            _logExtra = Math.Clamp(extra, 0, Math.Max(0, Root.ActualHeight * 0.6));
+            LogBar.Margin = new Thickness(10, -_logExtra, 10, 8);
+            Panel.SetZIndex(LogBar, _logExtra > 0 ? 50 : 0);
+        }
+
+        private void LogSplitter_DragDelta(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e) => SetLogExtra(_logExtra - e.VerticalChange);
 
         /// <summary>
         /// Closed (one line): the line and the buttons sit in the middle of the bar.

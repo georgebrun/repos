@@ -200,18 +200,25 @@ namespace BreakersOfE.Services
         private static HttpClient? _ownHttp;
 
         /// <summary>Download with BoE's own web client (Update Database, and the Keyword Dictionary page's button).</summary>
-        public static Task<string> DownloadAsync(CancellationToken ct = default)
+        public static async Task<string> DownloadAsync(CancellationToken ct = default)
         {
-            _ownHttp ??= CreateClient();
-            return DownloadAsync(_ownHttp, ct);
+            // BoE's own name first (GitHub issue #1); only if Wizards' site turns that away, a browser-style name.
+            _ownHttp ??= CreateClient(browser: false);
+            try { return await DownloadAsync(_ownHttp, ct); }
+            catch (HttpRequestException e) when (e.StatusCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.NotAcceptable)
+            {
+                _browserHttp ??= CreateClient(browser: true);
+                return await DownloadAsync(_browserHttp, ct);
+            }
         }
 
-        private static HttpClient CreateClient()
+        private static HttpClient? _browserHttp;
+
+        private static HttpClient CreateClient(bool browser)
         {
             var http = new HttpClient { Timeout = TimeSpan.FromMinutes(2) };
-            // A browser-style name: Wizards' site may turn away unknown programs.
             http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) BreakersOfE/2.0");
+                browser ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " + AppInfo.UserAgent : AppInfo.UserAgent);
             return http;
         }
     }

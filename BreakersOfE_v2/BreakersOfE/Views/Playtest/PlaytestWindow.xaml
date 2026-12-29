@@ -234,8 +234,8 @@
                                     Visibility="Collapsed">
                                 <StackPanel>
                                     <DockPanel Margin="0,0,0,6">
-                                        <Button DockPanel.Dock="Right" Content="Resolve All" Padding="8,2" Click="ResolveAll_Click"/>
-                                        <Button DockPanel.Dock="Right" Content="Resolve (R)" Padding="8,2" Margin="0,0,6,0" Click="ResolveTop_Click"/>
+                                        <Button x:Name="BtnResolveAll" DockPanel.Dock="Right" Content="Resolve All" Padding="8,2" Click="ResolveAll_Click" Focusable="False"/>
+                                        <Button x:Name="BtnResolve" DockPanel.Dock="Right" Content="Resolve (R)" Padding="8,2" Margin="0,0,6,0" Click="ResolveTop_Click" Focusable="False"/>
                                         <TextBlock Text="THE STACK" Foreground="#C0FFFFFF" FontSize="11" FontWeight="SemiBold"
                                                    VerticalAlignment="Center" Margin="0,0,10,0"/>
                                     </DockPanel>
@@ -356,10 +356,17 @@
         </Border>
 
         <!-- ═══ The message bar (the game log): one line, or drag its top edge up to read back ═══ -->
-        <GridSplitter x:Name="LogSplitter" Grid.Row="3" Height="5" HorizontalAlignment="Stretch" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext"
-                      Background="Transparent" ToolTip="Drag to make the message bar taller or shorter"/>
+        <!-- Expanded, it reaches up over the table (the table keeps its size, so the cards don't crowd together). -->
         <Border x:Name="LogBar" Grid.Row="4" Margin="10,0,10,8" CornerRadius="6" Background="#FF1B1D20" BorderBrush="#30FFFFFF" BorderThickness="1" SizeChanged="LogBar_SizeChanged">
             <DockPanel>
+                <Thumb x:Name="LogSplitter" DockPanel.Dock="Top" Height="5" Cursor="SizeNS" DragDelta="LogSplitter_DragDelta"
+                       ToolTip="Drag to make the message bar taller or shorter">
+                    <Thumb.Template>
+                        <ControlTemplate TargetType="Thumb">
+                            <Border Background="Transparent"/>
+                        </ControlTemplate>
+                    </Thumb.Template>
+                </Thumb>
                 <StackPanel x:Name="LogButtons" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="4,3,4,3">
                     <Button Content="▲" Padding="8,0" Height="24" FontSize="12" Margin="0,0,2,0" Click="BtnLogUp_Click" ToolTip="Older messages (or the mouse wheel)"/>
                     <Button Content="▼" Padding="8,0" Height="24" FontSize="12" Margin="0,0,10,0" Click="BtnLogDown_Click" ToolTip="Newer messages (or the mouse wheel)"/>

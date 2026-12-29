@@ -63,7 +63,7 @@ namespace BreakersOfE.Services
         private static readonly Lazy<HttpClient> _http = new(() =>
         {
             var h = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-            h.DefaultRequestHeaders.Add("User-Agent", "BreakersOfE/2.1 (+https://github.com/georgebrun/repos)");
+            h.DefaultRequestHeaders.Add("User-Agent", AppInfo.UserAgent);
             h.DefaultRequestHeaders.Add("Accept", "application/json");
             return h;
         });

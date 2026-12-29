@@ -65,6 +65,8 @@ namespace BreakersOfE.Data
             AddColumnIfMissing("TokenCards", "ProducedMana", "TEXT NOT NULL DEFAULT ''");
             // Whether Scryfall has a real picture of a token (Scryfall image_status): the playtest table's slips.
             AddColumnIfMissing("TokenCards", "ImageStatus", "TEXT NOT NULL DEFAULT ''");
+            // A printing's other printed name (Scryfall flavor_name: "Battle at the Big Bridge" for a Fatal Push): filled by the next Update Database.
+            AddColumnIfMissing("PoolCards", "FlavorName", "TEXT NOT NULL DEFAULT ''");
 
             // Etched finish (Scryfall "finishes"), on every pool table.
             foreach (var table in new[] { "PoolCards", "TokenCards", "PlanarCards", "SchemeCards",

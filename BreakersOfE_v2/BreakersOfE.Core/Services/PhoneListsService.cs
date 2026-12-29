@@ -92,9 +92,11 @@ namespace BreakersOfE.Services
             return c.Count == 0 ? "C" : c.Count > 1 ? "M" : c[0].ToString();
         }
 
-        /// <summary>Scryfall's small picture link from its normal one (same printing).</summary>
-        private static string Small(string normal) =>
-            normal.Contains("/normal/") ? normal.Replace("/normal/", "/small/") : normal;
+        /// <summary>
+        /// The picture link for the phone list: the medium JPEG itself. Scryfall's small JPEGs end on 2027-01-01 (GitHub issue #7), and a
+        /// link built by hand would break with any change of theirs.
+        /// </summary>
+        private static string Small(string normal) => normal;
 
         private static decimal? PriceOf(string finish, decimal? rowPrice, decimal? usd, decimal? usdFoil) =>
             rowPrice ?? (CardFinish.Normalize(finish) == CardFinish.NonFoil ? usd : usdFoil ?? usd);

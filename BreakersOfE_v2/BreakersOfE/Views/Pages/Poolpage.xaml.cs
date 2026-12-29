@@ -200,13 +200,18 @@ namespace BreakersOfE.Views.Pages
         public PoolPage()
         {
             InitializeComponent();
+            PoolGrid.PreviewMouseLeftButtonDown += PoolGrid_MouseDownSelected;
+            PoolGrid.PreviewMouseLeftButtonUp += PoolGrid_ClickedSelectedRow;   // Edit pages: re-picking the selected row shows it again
             _vm = (PoolViewModel)DataContext;
             _vm.PropertyChanged += (s, e) =>
             {
                 if (e.PropertyName == "Items")
                     Dispatcher.BeginInvoke(new Action(OnItemsChanged),
                         System.Windows.Threading.DispatcherPriority.Loaded);
+                if (e.PropertyName == "Title") QueueFitHeader();
             };
+            HeaderGrid.SizeChanged += (_, e) => { if (e.WidthChanged) QueueFitHeader(); };
+            HeaderButtons.SizeChanged += (_, e) => { if (e.WidthChanged) QueueFitHeader(); };   // a button shown or hidden
             Loaded += PoolPage_Loaded;
             PoolGrid.SelectionChanged += PoolGrid_SelectionChanged;
             PoolGrid.Sorting += PoolGrid_Sorting;   // header click → our multi-level sort
@@ -422,6 +427,38 @@ namespace BreakersOfE.Views.Pages
                 if (child is T t) yield return t;
                 foreach (var d in FindVisualChildren<T>(child)) yield return d;
             }
+        }
+    
+        // ── The header: the title beside the buttons, or above them when there's no room (GitHub issue #3) ──
+        private bool _fitQueued;
+
+        private void QueueFitHeader()
+        {
+            if (_fitQueued) return;
+            _fitQueued = true;
+            Dispatcher.BeginInvoke(new Action(() => { _fitQueued = false; FitHeader(); }), System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+
+        /// <summary>
+        /// The whole title, the buttons and the search box on one line when they fit; otherwise the title on its own line above them
+        /// (a set with a long name), so neither is cut.
+        /// </summary>
+        private void FitHeader()
+        {
+            double room = HeaderGrid.ActualWidth;
+            if (room <= 0) return;
+            var any = new Size(double.PositiveInfinity, double.PositiveInfinity);
+            PageTitle.Measure(any);
+            HeaderButtons.Measure(any);
+            HeaderSearch.Measure(any);
+            double need = PageTitle.DesiredSize.Width + HeaderButtons.DesiredSize.Width + HeaderSearch.DesiredSize.Width;
+            bool above = need > room;
+            Grid.SetColumnSpan(PageTitle, above ? 3 : 1);
+            PageTitle.Margin = above ? new Thickness(0, 0, 0, 6) : new Thickness(0, 0, 12, 0);
+            Grid.SetRow(HeaderButtons, above ? 1 : 0);
+            Grid.SetRow(HeaderSearch, above ? 1 : 0);
+            Grid.SetColumn(HeaderButtons, above ? 0 : 1);
+            Grid.SetColumnSpan(HeaderButtons, above ? 2 : 1);
         }
     }
 }

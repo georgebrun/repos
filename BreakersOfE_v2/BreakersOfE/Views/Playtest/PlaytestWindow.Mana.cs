@@ -20,6 +20,37 @@ namespace BreakersOfE.Views.Playtest
         /// <summary>The ways this card taps for mana now (after Blood Moon, Urborg … on the battlefield).</summary>
         private List<ManaOption> Mana(GameCard c) => ManaSources.Of(c, Me, _game.Seats);
 
+        /// <summary>
+        /// Every mana source for the pay window: lands, mana creatures, artifacts (Treasures and Spawn: sacrificed when ticked),
+        /// and, for a spell with convoke or improvise, the creatures and artifacts that can help pay. Summoning-sick mana creatures
+        /// and tapped sources are listed too, greyed out, with why. <paramref name="except"/>: the card being paid for.
+        /// </summary>
+        private (List<(GameCard Card, List<ManaOption> Options, string[] Makes)> Sources, List<(GameCard Card, string Why)> Unusable)
+            PaySources(GameCard? forSpell, int except = 0)
+        {
+            var usable = new List<(GameCard Card, List<ManaOption> Options, string[] Makes)>();
+            var unusable = new List<(GameCard Card, string Why)>();
+            foreach (var o in Me.Battlefield.Where(o => o.MergedInto == 0 && o.Id != except))
+            {
+                var opts = Mana(o);
+                if (opts.Count == 0) continue;
+                if (o.Tapped) { unusable.Add((o, "tapped")); continue; }
+                if (o.IsCreatureNow && Keywords.IsSick(o, _game.Turn, Keywords.For(o, Me, _game.Seats, _game.ActiveSeat)))
+                {
+                    opts = opts.Where(op => op.NoTap).ToList();                     // Eldrazi Spawn: sacrificed, no tap, so sickness doesn't matter
+                    if (opts.Count == 0) { unusable.Add((o, "summoning sick")); continue; }
+                }
+                usable.Add((o, opts, opts.Select(op => ManaPayment.Makes(o, op, Me, _game.Seats)).ToArray()));
+            }
+            if (forSpell != null)
+                foreach (var (card, options) in ManaPayment.HelperSources(forSpell, Me, usable.Select(u => u.Card.Id)))
+                {
+                    unusable.RemoveAll(u => u.Card.Id == card.Id);                // a sick creature can still convoke
+                    usable.Add((card, options, options.Select(op => op.Mana).ToArray()));
+                }
+            return (usable, unusable);
+        }
+
         /// <summary>Tapping it means mana: a land, or a mana stone (a non-creature artifact that makes mana).</summary>
         private bool AsksOnTap(GameCard c) =>
             S.TapForMana && !c.FaceDown && (c.IsLandNow ||
@@ -84,18 +115,25 @@ namespace BreakersOfE.Views.Playtest
             menu.IsOpen = true;
         }
 
+        /// <summary>Summoning sick, and every way it makes mana needs {T} (Llanowar Elves the turn it comes in).</summary>
+        private bool ManaSick(GameCard c) =>
+            c.IsCreatureNow && Keywords.IsSick(c, _game.Turn, Keywords.For(c, _game.Seats[c.Seat], _game.Seats, _game.ActiveSeat)) &&
+            Mana(c).All(o => !o.NoTap);
+
         /// <summary>"Tap for Mana" in a battlefield card's menu (creatures like Llanowar Elves too): null when it makes none.</summary>
         private MenuItem? ManaMenu(GameCard c)
         {
             if (c.Tapped) return null;
             var options = Mana(c);
             if (options.Count == 0) return null;
-            bool sick = Keywords.IsSick(c, _game.Turn, Keywords.For(c, _game.Seats[c.Seat], _game.Seats, _game.ActiveSeat));
-            var mi = new MenuItem { Header = sick ? "Tap for Mana (summoning sick: not until your next turn)" : "Tap for Mana" };
+            bool sick = c.IsCreatureNow && Keywords.IsSick(c, _game.Turn, Keywords.For(c, _game.Seats[c.Seat], _game.Seats, _game.ActiveSeat));
+            bool none = sick && options.All(o => !o.NoTap);
+            var mi = new MenuItem { Header = sick ? "Tap for Mana (summoning sick: not until your next turn)" : "Tap for Mana", IsEnabled = !none };
+            if (none) { mi.ToolTip = "Summoning sick: its {T} abilities wait until your next turn."; ToolTipService.SetShowOnDisabled(mi, true); }
             foreach (var o in options)
             {
                 var pick = o;
-                var it = new MenuItem { Header = pick.Label, Icon = Pips(pick.Mana, 14) };
+                var it = new MenuItem { Header = pick.Label, Icon = Pips(pick.Mana, 14), IsEnabled = !sick || pick.NoTap };
                 it.Click += (_, _) => FinishMana(new List<GameCard> { c }, pick);
                 mi.Items.Add(it);
             }

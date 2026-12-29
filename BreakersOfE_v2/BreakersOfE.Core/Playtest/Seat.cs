@@ -28,7 +28,9 @@ namespace BreakersOfE.Playtest
         /// <summary>"play" for You, else "plays".</summary>
         public string Plays => IsYou ? "play" : "plays";
         /// <summary>"Your" for You, else "George's".</summary>
-        public string Whose => IsYou ? "Your" : Name + "'s";
+        public string Whose => IsYou ? "Your" : Game.Poss(Name);
+        /// <summary>"your" / "George's" inside a sentence (the name keeps its capital).</summary>
+        public string WhoseInLine => IsYou ? "your" : Game.Poss(Name);
         public int StartingLife { get; set; } = 20;
 
         public List<GameCard> Library { get; set; } = new();
@@ -87,6 +89,15 @@ namespace BreakersOfE.Playtest
 
         /// <summary>"Draw a card at the beginning of the next turn's upkeep": logged when the upkeep comes.</summary>
         public List<string> AtNextUpkeep { get; set; } = new();
+
+        /// <summary>Spells exiled by rebound (card ids): offered to cast free at this player's next upkeep.</summary>
+        public List<int> Rebound { get; set; } = new();
+
+        /// <summary>Turns this player still skips ("Target player skips their next two turns"): no untap, upkeep or draw.</summary>
+        public int SkipTurns { get; set; }
+
+        /// <summary>This player lost (an upkeep cost unpaid, a Pact): the game is over, the other seat wins.</summary>
+        public bool Lost { get; set; }
 
         /// <summary>"{G}{G}{W}" (nothing: "empty").</summary>
         public string ManaText => ManaTotal == 0 ? "empty"
@@ -157,6 +168,7 @@ namespace BreakersOfE.Playtest
                 Stack = Copy(Stack), Poison = Poison, Energy = Energy, Experience = Experience,
                 Mana = new Dictionary<string, int>(Mana), KeepManaThisTurn = KeepManaThisTurn,
                 AtNextEndStep = new List<string>(AtNextEndStep), AtNextUpkeep = new List<string>(AtNextUpkeep), Emblems = new List<string>(Emblems), EmblemFrom = new List<string>(EmblemFrom),
+                Rebound = new List<int>(Rebound), SkipTurns = SkipTurns, Lost = Lost,
                 Tokens = Tokens,
                 Mulligans = Mulligans, Kept = Kept, BottomPending = BottomPending, TopRevealed = TopRevealed,
                 CommanderCasts = new Dictionary<int, int>(CommanderCasts),

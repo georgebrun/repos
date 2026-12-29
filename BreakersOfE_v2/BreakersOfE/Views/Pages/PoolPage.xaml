@@ -96,26 +96,29 @@
             </Grid.RowDefinitions>
 
             <!-- ═══ HEADER ═══ -->
-            <Grid Grid.Row="0" Margin="0,0,0,8">
+            <Grid Grid.Row="0" Margin="0,0,0,8" x:Name="HeaderGrid">
+                <!-- The title sits beside the buttons when there's room; when there isn't (a set with a long name), it moves
+                     above them on its own line, whole (GitHub issue #3). FitHeader in Poolpage.xaml.cs decides. -->
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" MinWidth="120"/>
                     <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <!-- Filters panel (row 2 of the header): same filters in grid and gallery -->
-                <ctl:FilterPanel x:Name="FilterPanelView" Grid.Row="1" Grid.ColumnSpan="3" Margin="0,8,0,0"
+                <!-- Filters panel (last row of the header): same filters in grid and gallery -->
+                <ctl:FilterPanel x:Name="FilterPanelView" Grid.Row="2" Grid.ColumnSpan="3" Margin="0,8,0,0"
                              Visibility="Collapsed"/>
 
-                <TextBlock Grid.Column="0" Text="{Binding Title}"
-                       Style="{StaticResource BoePageTitle}" Margin="0" VerticalAlignment="Center"
+                <TextBlock x:Name="PageTitle" Grid.Column="0" Text="{Binding Title}" ToolTip="{Binding Title}"
+                       Style="{StaticResource BoePageTitle}" Margin="0,0,12,0" VerticalAlignment="Center"
                        Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
 
-                <StackPanel Grid.Column="1" Orientation="Horizontal"
+                <StackPanel x:Name="HeaderButtons" Grid.Column="1" Orientation="Horizontal"
                         HorizontalAlignment="Right" VerticalAlignment="Center"
                         Margin="0,0,12,0">
                     <!-- Edit pages: this table's own Grid / Gallery switch (remembered) -->
@@ -180,7 +183,7 @@
                 </StackPanel>
 
                 <!-- Search — begins-with, scroll-to, NEVER filters rows -->
-                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                <StackPanel x:Name="HeaderSearch" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="Search:" VerticalAlignment="Center" Margin="0,0,6,0"
                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                     <TextBox x:Name="SearchBox" Width="240" VerticalAlignment="Center"

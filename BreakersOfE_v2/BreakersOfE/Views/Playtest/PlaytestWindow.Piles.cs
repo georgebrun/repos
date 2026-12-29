@@ -16,16 +16,24 @@ namespace BreakersOfE.Views.Playtest
     // nonbasic lands stay single. Part of PlaytestWindow (same class).
     public partial class PlaytestWindow
     {
-        /// <summary>Piled: a basic land with nothing on it of its own (face up, no counters, no damage).</summary>
+        /// <summary>
+        /// Piled: a basic land with nothing on it of its own (face up, no counters, no damage, nothing attached, nothing gained this
+        /// turn: hexproof, indestructible, a color, made a creature). One that has steps out of the pile, so you can see which.
+        /// </summary>
         private bool Pileable(GameCard c) => c.IsBasicLand && !c.FaceDown && c.Counters.Count == 0 && c.Damage == 0 &&
-                                             c.AttachedTo == 0 && c.MergedInto == 0 && !Me.Battlefield.Any(o => o.AttachedTo == c.Id);
+                                             c.AttachedTo == 0 && c.MergedInto == 0 && !Me.Battlefield.Any(o => o.AttachedTo == c.Id) &&
+                                             c.TempKeywords.Count == 0 && c.ColorNow.Length == 0 && c.Animated.Length == 0 &&
+                                             c.PowerMod == 0 && c.ToughnessMod == 0;
+
+        /// <summary>The pile a land goes in: its name, tapped and untapped apart.</summary>
+        private static string PileKey(GameCard c) => c.FaceName(0) + (c.Tapped ? "|tapped" : "|untapped");
 
         /// <summary>The pile a battlefield card belongs to (just itself when it isn't piled), in battlefield order.</summary>
         private List<GameCard> PileOf(GameCard c)
         {
             if (!Pileable(c)) return new List<GameCard> { c };
-            string name = c.FaceName(0);
-            var pile = Me.Battlefield.Where(o => Pileable(o) && o.FaceName(0) == name).ToList();
+            string key = PileKey(c);
+            var pile = Me.Battlefield.Where(o => Pileable(o) && PileKey(o) == key).ToList();
             return pile.Count > 0 ? pile : new List<GameCard> { c };
         }
 
@@ -41,10 +49,10 @@ namespace BreakersOfE.Views.Playtest
             {
                 if (DrawnWithOther(c)) continue;                         // drawn with its card (attached) or under its top (mutate)
                 if (!Pileable(c)) { groups.Add(new List<GameCard> { c }); continue; }
-                string name = c.FaceName(0);
-                if (!piles.TryGetValue(name, out var pile))
+                string key = PileKey(c);
+                if (!piles.TryGetValue(key, out var pile))
                 {
-                    piles[name] = pile = new List<GameCard>();
+                    piles[key] = pile = new List<GameCard>();
                     groups.Add(pile);
                 }
                 pile.Add(c);

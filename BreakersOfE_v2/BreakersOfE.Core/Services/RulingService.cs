@@ -51,7 +51,7 @@ namespace BreakersOfE.Services
             {
                 var url = $"https://api.scryfall.com/cards/{scryfallId}/rulings";
                 _http.DefaultRequestHeaders.Clear();
-                _http.DefaultRequestHeaders.Add("User-Agent", "BreakersOfE/2.0");
+                _http.DefaultRequestHeaders.Add("User-Agent", AppInfo.UserAgent);
                 _http.DefaultRequestHeaders.Add("Accept", "application/json");
 
                 var response = await _http.GetAsync(url);

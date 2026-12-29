@@ -193,11 +193,13 @@ namespace BreakersOfE.Playtest
             }
             // "if you control seven or more lands, exile Nissa, …": only raised when it's met (LandEnters), so carry on with the rest.
             effect = Regex.Replace(effect, @"^if you control \w+ or more lands, ", "", RegexOptions.IgnoreCase);
+            // "if an opponent controls more lands than you, search …" (Loyal Warhound): only raised when it holds.
+            effect = Regex.Replace(effect, @"^if an opponent controls more lands than you, ", "", RegexOptions.IgnoreCase);
             if (Regex.IsMatch(effect, @"^(if|unless)\b", RegexOptions.IgnoreCase)) return null;      // an intervening "if": yours to judge
             effect = char.ToUpperInvariant(effect[0]) + effect[1..];
             var read = Abilities.ReadSpell(effect, "~").FirstOrDefault();
             if (read == null || !read.Understood) return null;
-            var a = new Ability { Kind = AbilityKind.Activated, Text = r.Text, CostText = "", EffectText = effect };
+            var a = new Ability { Kind = AbilityKind.Activated, Text = r.Text, CostText = "", EffectText = effect, Triggered = true };
             a.Effects.AddRange(read.Effects);
             a.Choices.AddRange(read.Choices);
             return a;

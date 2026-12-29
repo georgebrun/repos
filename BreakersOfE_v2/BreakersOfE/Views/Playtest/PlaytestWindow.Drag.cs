@@ -119,7 +119,7 @@ namespace BreakersOfE.Views.Playtest
 
         private void Window_PreviewMouseMove(object sender, MouseEventArgs e)
         {
-            if (_drag == null) return;
+            if (_drag == null) { HoverWatch(); return; }
             if (e.LeftButton != MouseButtonState.Pressed) { CancelDrag(); return; }
             var p = e.GetPosition(Root);
             if (!_drag.Started)
@@ -249,11 +249,8 @@ namespace BreakersOfE.Views.Playtest
                 {
                     if (S.AskToPay)
                     {
-                        var sources = Me.Battlefield
-                            .Where(o => !o.Tapped && o.MergedInto == 0 && !(o.IsCreatureNow && Keywords.IsSick(o, _game.Turn, Keywords.For(o, Me, _game.Seats, _game.ActiveSeat))))
-                            .Select(o => (Card: o, Options: Mana(o))).Where(t => t.Options.Count > 0)
-                            .Select(t => (t.Card, t.Options, Makes: t.Options.Select(op => ManaPayment.Makes(t.Card, op, Me, _game.Seats)).ToArray())).ToList();
-                        var pay = new ManaPayDialog(this, c, false, 0, new Dictionary<string, int>(Me.Mana), sources, susCost, "Pay the suspend cost");
+                        var (sources, unusable) = PaySources(null, c.Id);
+                        var pay = new ManaPayDialog(this, c, false, 0, new Dictionary<string, int>(Me.Mana), sources, susCost, "Pay the suspend cost", unusable: unusable);
                         pay.ShowDialog();
                         if (pay.Result == ManaPayDialog.Outcome.Cancel) return;
                         if (pay.Result == ManaPayDialog.Outcome.Pay) _game.PayForSpell(Me, c, pay.Cost, pay.Taps);
@@ -269,27 +266,55 @@ namespace BreakersOfE.Views.Playtest
                     return;
                 }
             }
-            if (!faceDown && S.AskToPay && castFrom is Zone.Hand or Zone.Command && LaneOf(c, back) != Lane.Land &&
-                (ManaPayment.CostOf(c, back).Length > 0 || ManaPayment.HasX(c, back) || castFrom == Zone.Command && Me.CommanderTax(c) > 0))
+            // An instant or sorcery's additional costs (discard a card, sacrifice a creature …): chosen now, before the mana.
+            // Cancel (or not enough to pay with): it isn't cast.
+            List<(ChoiceKind Kind, int Id)>? castCosts = null;
+            if (!faceDown && S.StackFirst && S.UseAbilities == AbilityUse.Do && castFrom is Zone.Hand or Zone.Command or Zone.Exile &&
+                (back ? c.FaceType(1) : c.FaceType(0)) is var castType && (castType.Contains("Instant", StringComparison.OrdinalIgnoreCase) || castType.Contains("Sorcery", StringComparison.OrdinalIgnoreCase)))
             {
-                var sources = Me.Battlefield
-                    .Where(o => !o.Tapped && o.MergedInto == 0 && !(o.IsCreatureNow && Keywords.IsSick(o, _game.Turn, Keywords.For(o, Me, _game.Seats, _game.ActiveSeat))))
-                    .Select(o => (Card: o, Options: Mana(o)))
-                    .Where(t => t.Options.Count > 0)
-                    .Select(t => (t.Card, t.Options, Makes: t.Options.Select(op => ManaPayment.Makes(t.Card, op, Me, _game.Seats)).ToArray()))
-                    .ToList();
+                castCosts = AskCastCosts(c);
+                if (castCosts == null) return;
+            }
+            // "Gift a card" (Dawn's Truce): the gift is promised (or not) as it's cast, not as it resolves.
+            bool? gift = null;
+            if (!faceDown && S.StackFirst && S.UseAbilities == AbilityUse.Do && castFrom is Zone.Hand or Zone.Command or Zone.Exile &&
+                Abilities.ReadSpell(c.ShownText ?? "", c.ShownName).FirstOrDefault(a => a.Gift.Length > 0) is { } giftSpell)
+            {
+                var r = MessageBox.Show(this,
+                    $"{c.ShownName}: promise the gift ({giftSpell.Gift}) to an opponent?\n\nYes: promised (they get it first, then the spell does more).\nNo: not promised.",
+                    "Gift", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+                if (r == MessageBoxResult.Cancel) return;
+                gift = r == MessageBoxResult.Yes;
+            }
+            bool playable = castFrom == Zone.Exile && c.PlayableTurn == _game.Turn;   // "you may play that card this turn" (Chandra, Flameshaper)
+            if (!faceDown && S.AskToPay && (castFrom is Zone.Hand or Zone.Command || playable) && LaneOf(c, back) != Lane.Land &&
+                (ManaPayment.CostOf(c, back) is { Length: > 0 } printed && (printed != "{0}" || ManaPayment.CostChanges(c, back, Me, _game.Seats).Change > 0)   // {0} (Pact of Negation): nothing to pay
+                 || ManaPayment.HasX(c, back) || castFrom == Zone.Command && Me.CommanderTax(c) > 0))
+            {
+                var (sources, unusable) = PaySources(c, c.Id);
                 // Cards on the table that make it cost more or less (The Earth Crystal, Thalia …).
                 var (change, why) = ManaPayment.CostChanges(c, back, Me, _game.Seats);
                 if (why.Count > 0) _game.Note($"{c.FaceName(back ? 1 : 0)} costs: " + string.Join(", ", why) + ".");
                 // "X can't be greater than the greatest toughness among creatures you control" (Soul Immolation): the most X can be.
-                string capPhrase = c.IsInstantOrSorceryNow ? Abilities.ReadSpell(c.ShownText, c.ShownName).FirstOrDefault()?.XMax ?? "" : "";
+                string capPhrase = c.IsInstantOrSorceryNow ? Abilities.ReadSpell(c.ShownText ?? "", c.ShownName).FirstOrDefault()?.XMax ?? "" : "";
                 int? xMax = capPhrase.Length > 0 ? _game.XCap(Me, capPhrase) : null;
                 var dlg = new ManaPayDialog(this, c, back, (castFrom == Zone.Command ? Me.CommanderTax(c) : 0) + change, new Dictionary<string, int>(Me.Mana), sources,
-                                            xMax: xMax, xNote: xMax is int xm ? $"X can't be greater than {capPhrase} ({xm})." : "");
+                                            xMax: xMax, xNote: xMax is int xm ? $"X can't be greater than {capPhrase} ({xm})." : "",
+                                            unusable: unusable, shortIsHouseRule: S.CantPay == CantPayCast.ToGraveyard);
                 dlg.ShowDialog();
-                if (dlg.Result == ManaPayDialog.Outcome.Cancel) return;
+                if (dlg.Result == ManaPayDialog.Outcome.Cancel) return;                     // not cast: it stays where it was, nothing tapped
                 if (dlg.Result == ManaPayDialog.Outcome.Pay) _game.PayForSpell(Me, c, dlg.Cost, dlg.Taps);
                 if (Me.Find(c.Id) is not { } still || Me.ZoneOf(still) != castFrom) return;    // gone while paying
+                if (dlg.Result == ManaPayDialog.Outcome.Pay && dlg.Short > 0 && S.CantPay == CantPayCast.ToGraveyard)
+                {
+                    // House rule: the cost couldn't be paid; what was tapped is spent and the spell goes to the graveyard (as if countered).
+                    _game.Move(still, Zone.Graveyard);
+                    _game.Note($"{still.ShownName} couldn't be paid for (short by {dlg.Short}): the mana is spent and it goes to the graveyard (house rule, ⚙ Table → Assists).");
+                    _game.JoinUndoSince(undoMark);
+                    _game.JoinManaBefore(undoMark);
+                    Render();
+                    return;
+                }
                 c = still;
                 if (ManaPayment.HasX(c, back)) c.ChosenX = dlg.X;                  // its effects use this X: not asked again
             }
@@ -309,17 +334,46 @@ namespace BreakersOfE.Views.Playtest
                     if (r == MessageBoxResult.Yes) { StartPick(c, PickKind.Mutate, back); return; }
                 }
             }
+            // Cast face down from the hand (morph, disguise …): a 2/2 for {3}, less for "Face-down creature spells you cast cost {1} less"
+            // (Obscuring Aether). Paid in the pay window like any spell.
+            bool morphCast = faceDown && castFrom == Zone.Hand &&
+                             System.Text.RegularExpressions.Regex.IsMatch(c.Card.OracleText ?? "", @"(?m)^(Morph|Megamorph|Disguise)\b");
+            if (morphCast && S.AskToPay && S.TapForMana)
+            {
+                int less = Me.Battlefield.Where(o => o.MergedInto == 0 && !o.FaceDown && !o.LostAbilities)
+                                         .Sum(o => System.Text.RegularExpressions.Regex.Matches(o.ShownText ?? "", @"Face-down creature spells you cast cost \{(\d+)\} less", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                                                               .Sum(m => int.Parse(m.Groups[1].Value)));
+                int generic = Math.Max(0, 3 - less);
+                if (generic > 0)
+                {
+                    string fdCost = "{" + generic + "}";
+                    var (sources, unusable) = PaySources(null, c.Id);
+                    var pay = new ManaPayDialog(this, c, false, 0, new Dictionary<string, int>(Me.Mana), sources, fdCost, "Cast it face down (a 2/2)", unusable: unusable);
+                    pay.ShowDialog();
+                    if (pay.Result == ManaPayDialog.Outcome.Cancel) return;
+                    if (pay.Result == ManaPayDialog.Outcome.Pay) _game.PayForSpell(Me, c, fdCost, pay.Taps);
+                    if (Me.Find(c.Id) is not { } stillFd || Me.ZoneOf(stillFd) != castFrom) return;
+                    c = stillFd;
+                }
+            }
             if (x == null || y == null)
                 (x, y) = SpotFor(c, back, faceDown);                      // its lane, or its pile (basic lands)
             // Every spell goes on the stack first (⚙ Table), to be resolved (R). A land isn't cast:
-            // it goes straight onto the battlefield, and so does a card put down face down.
+            // it goes straight onto the battlefield, and so does a card put down face down (but a morph or disguise card
+            // cast face down is a spell: on the stack, a 2/2 nobody else can read).
             string type = back ? c.FaceType(1) : c.FaceType(0);
             bool isLand = type.Contains("Land", StringComparison.OrdinalIgnoreCase);
             bool instant = type.Contains("Instant", StringComparison.OrdinalIgnoreCase) || type.Contains("Sorcery", StringComparison.OrdinalIgnoreCase);
-            if (!isLand && !faceDown && S.StackFirst) _game.Move(c, Zone.Stack, backUp: back, tapped: tapped && !instant);
+            if (!isLand && (!faceDown || morphCast) && S.StackFirst)
+            {
+                _game.Move(c, Zone.Stack, backUp: back, faceDown: faceDown, tapped: tapped && !instant);
+                if (gift is bool g && Me.Find(c.Id) is { } giftCard) { giftCard.GiftPromised = g; _game.Note($"{c.ShownName}: the gift is {(g ? "promised" : "not promised")}."); }
+                if (castCosts is { Count: > 0 } && Me.Find(c.Id) is { } onStack) _game.PayCastCosts(Me, onStack, castCosts);
+            }
             else if (instant && !faceDown) _game.Move(c, Zone.Graveyard);
             else _game.Move(c, Zone.Battlefield, Place.Top, x.Value, y.Value, backUp: back, faceDown: faceDown, tapped: tapped);
             _game.JoinUndoSince(undoMark);
+            if (!isLand) _game.JoinManaBefore(undoMark);                    // the lands tapped just before it: Undo untaps them too
             _lastPlayedId = c.Id;
         }
 

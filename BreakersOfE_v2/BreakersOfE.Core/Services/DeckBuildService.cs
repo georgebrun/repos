@@ -300,6 +300,8 @@ namespace BreakersOfE.Services
             string name = (typed ?? "").Trim();
             if (name.Length == 0) return null;
             if (PoolCardByName(name) is { } exact) return exact;
+            // A printed name of its own ("Battle at the Big Bridge"): the card it is (Fatal Push).
+            if (PrintedNames.RealName(name) is { } real && PoolCardByName(real) is { } printed) return printed;
             string lower = name.ToLowerInvariant();
             using var db = new AppDbContext();
             return db.PoolCards.AsNoTracking().FirstOrDefault(x => !x.IsToken && x.Name.ToLower() == lower)

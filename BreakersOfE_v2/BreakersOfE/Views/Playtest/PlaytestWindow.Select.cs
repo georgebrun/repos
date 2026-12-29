@@ -54,6 +54,14 @@ namespace BreakersOfE.Views.Playtest
         /// </summary>
         private void Window_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
+            // The stack's Resolve buttons answer the press here, by where the mouse is: a click that comes
+            // the moment the mouse arrives on them was being lost (the first click often did nothing).
+            if (ZoomLayer.Visibility != Visibility.Visible && PassCover.Visibility != Visibility.Visible && _drag == null && StackPanelBox.IsVisible)
+            {
+                var at = e.GetPosition(Root);
+                if (BtnResolve.IsEnabled && Over(BtnResolve, at)) { e.Handled = true; ResolveTop(); return; }
+                if (BtnResolveAll.IsEnabled && Over(BtnResolveAll, at)) { e.Handled = true; ResolveAll_Click(BtnResolveAll, new RoutedEventArgs()); return; }
+            }
             if (_selectedId == 0 || ZoomLayer.Visibility == Visibility.Visible) return;
             for (var d = e.OriginalSource as DependencyObject; d != null; d = ParentOf(d))
             {
@@ -77,7 +85,8 @@ namespace BreakersOfE.Views.Playtest
         /// </summary>
         private void HandArea_MouseMove(object sender, MouseEventArgs e)
         {
-            if (_drag?.Started == true || Me.Hand.Count == 0) return;
+            var held = HeldCards();                                  // the hand, then the exiled cards playable this turn (Chandra's +2)
+            if (_drag?.Started == true || held.Count == 0) return;
             var p = e.GetPosition(HandArea);
             // Above the fan, on the lifted card (reading it, or reaching for its buttons): it stays up.
             // Along the fan itself, the strip under the mouse decides, so no card is skipped.
@@ -87,9 +96,13 @@ namespace BreakersOfE.Views.Playtest
                 return;
             }
             double x = p.X - _handStart;
-            int i = _handStep <= 0 ? 0 : (int)Math.Floor(x / _handStep);
-            i = Math.Clamp(i, 0, Me.Hand.Count - 1);
-            var c = Me.Hand[i];
+            double f = _handStep <= 0 ? 0 : x / _handStep;
+            int i = Math.Clamp((int)Math.Floor(f), 0, held.Count - 1);
+            // A big hand has narrow strips: the card that's up stays up until the mouse is well into the next one,
+            // so a small wobble doesn't flick to its neighbour.
+            int cur = held.FindIndex(h => h.Id == _hoverId);
+            if (cur >= 0 && i != cur && held.Count >= 6 && f > cur - 0.35 && f < cur + 1.35) return;
+            var c = held[i];
             if (c.Id == _hoverId) return;
             _hoverId = c.Id;
             ShowInPanel(c);
@@ -176,21 +189,31 @@ namespace BreakersOfE.Views.Playtest
                     row.Children.Add(BarButton("Untap All", () => _game.SetTapped(Me, pile, false), "Every land in the pile"));
                     break;
                 case Zone.Battlefield:
+                    // A planeswalker: its loyalty abilities first, all of them, in printed order (loyalty by hand is in the menu, Loyalty ▸).
+                    bool walkerAbilities = MainCounter(c) == "Loyalty" && AbilitiesHere(c).Count > 0;
+                    if (walkerAbilities) AddAbilityButtons(row, c);
                     AddCombatButtons(row, c);
                     row.Children.Add(BarButton(c.Tapped ? "Untap" : "Tap", () => ToggleTap(c), "Enter or Space"));
                     if (!c.Tapped && !AsksOnTap(c) && Mana(c).Count > 0)
-                        row.Children.Add(BarButton("Mana…", () => OfferMana(new List<GameCard> { c }, Mana(c), justTap: false), "Tap it for mana"));
+                    {
+                        var manaButton = BarButton("Mana…", () => OfferMana(new List<GameCard> { c }, Mana(c), justTap: false), "Tap it for mana");
+                        if (ManaSick(c)) { manaButton.IsEnabled = false; manaButton.ToolTip = "Summoning sick: its {T} abilities wait until your next turn."; ToolTipService.SetShowOnDisabled(manaButton, true); }
+                        row.Children.Add(manaButton);
+                    }
                     if (c.AttachedTo != 0) row.Children.Add(BarButton("Unattach", () => _game.Unattach(c, c.X + 0.05, c.Y), "Take it off"));
                     else if (c.IsAura || c.IsEquipment) row.Children.Add(BarButton("Attach…", () => StartPick(c, PickKind.Attach), "Click the card to attach it to"));
                     if (c.HasBack) row.Children.Add(BarButton("Turn Over", () => _game.TurnOver(c), "T"));
                     if (c.CanFlip) row.Children.Add(BarButton("Flip", () => _game.Flip(c), "F"));
                     if (MainCounter(c) == "Loyalty")
                     {
-                        row.Children.Add(BarButton("Loyalty +1", () => _game.AddCounters(c, "Loyalty", 1), "One more loyalty (+)"));
-                        row.Children.Add(BarButton("Loyalty −1", () => _game.AddCounters(c, "Loyalty", -1), "One less loyalty (−)"));
+                        if (!walkerAbilities)
+                        {
+                            row.Children.Add(BarButton("Loyalty +1", () => _game.AddCounters(c, "Loyalty", 1), "One more loyalty (+)"));
+                            row.Children.Add(BarButton("Loyalty −1", () => _game.AddCounters(c, "Loyalty", -1), "One less loyalty (−)"));
+                        }
                     }
-                    else row.Children.Add(BarButton("+1/+1", () => _game.AddCounters(c, "+1/+1", 1), "A +1/+1 counter (+); − takes one off"));
-                    AddAbilityButtons(row, c);
+                    else if (c.IsCreatureNow) row.Children.Add(BarButton("+1/+1", () => _game.AddCounters(c, "+1/+1", 1), "A +1/+1 counter (+); − takes one off"));
+                    if (!walkerAbilities) AddAbilityButtons(row, c);
                     break;
                 case Zone.Command:
                     row.Children.Add(BarButton($"Cast (+{Me.CommanderTax(c)})", () => PlayCard(c), "Cast it from the command zone (Enter)"));
@@ -201,7 +224,8 @@ namespace BreakersOfE.Views.Playtest
                     break;
                 case Zone.Stack:
                     row.Children.Add(BarButton("Resolve", () => MainAction(c), "Resolve it (Enter; R resolves the top)"));
-                    row.Children.Add(BarButton("Counter", () => _game.Move(c, Zone.Graveyard), "Countered: to the graveyard"));
+                    row.Children.Add(BarButton("Counter", () => { if (c.IsAbilityItem) _game.RemoveAbilityItem(c); else _game.Move(c, Zone.Graveyard); },
+                                               c.IsAbilityItem ? "Countered: the ability is gone (its costs stay paid)" : "Countered: to the graveyard"));
                     break;
                 case Zone.Graveyard:
                 case Zone.Exile:
@@ -317,6 +341,9 @@ namespace BreakersOfE.Views.Playtest
         /// <summary>Why cards are being discarded, when it isn't the end of turn ("Merfolk Looter: click 1 card to discard.").</summary>
         private string _discardWhy = "";
 
+        /// <summary>An effect says to discard (Ral's −1 on yourself): no Skip, the cards have to go. "Up to" and the end of turn don't set it.</summary>
+        private bool _discardMust;
+
         /// <summary>Cards discarded since an ability asked ("…then draw that many cards").</summary>
         private int _discardCount;
 
@@ -341,6 +368,7 @@ namespace BreakersOfE.Views.Playtest
         {
             _discardDown = 0;
             _discardWhy = "";
+            _discardMust = false;
             var next = _afterDiscard;
             _afterDiscard = null;
             if (next != null) next(); else Render();
@@ -348,7 +376,8 @@ namespace BreakersOfE.Views.Playtest
 
         private void BtnSkipDiscard_Click(object sender, RoutedEventArgs e)
         {
-            if (_pick != null) CancelPick(); else FinishDiscard();
+            if (_pick != null) CancelPick();
+            else if (!_discardMust) FinishDiscard();
         }
 
         /// <summary>A hand card clicked while discarding down: it goes to the graveyard; the last one carries on.</summary>
