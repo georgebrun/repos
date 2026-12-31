@@ -7,7 +7,6 @@
         Title="Breakers of E — v2.0"
         Width="1400" Height="900"
         MinWidth="1000" MinHeight="600"
-        WindowState="Maximized"
         WindowStartupLocation="CenterScreen"
         ExtendsContentIntoTitleBar="True"
         WindowBackdropType="Mica">
@@ -153,6 +152,26 @@
                            Icon="{ui:SymbolIcon QuestionCircle24}"
                            Click="BtnHelp_Click"
                            ToolTip="Help"
+                           Visibility="{Binding IsPaneOpen, ElementName=RootNavigation,
+                                        Converter={StaticResource BoolToVisibilityConverter},
+                                        ConverterParameter=Invert}"/>
+
+                    <!-- Report a Problem: writes up an issue for GitHub (copied; the browser opens the new issue page) -->
+                    <ui:Button x:Name="BtnReport" Content="Report a Problem"
+                           Icon="{ui:SymbolIcon Bug24}"
+                           Appearance="Transparent"
+                           HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                           Margin="4,4,8,0"
+                           Click="BtnReport_Click"
+                           ToolTip="Something wrong, or an idea? BoE writes it up for a GitHub issue"
+                           Visibility="{Binding IsPaneOpen, ElementName=RootNavigation,
+                                        Converter={StaticResource BoolToVisibilityConverter}}"/>
+                    <ui:Button Width="36" Height="36" Padding="0"
+                           HorizontalAlignment="Left" Margin="6,4,0,0"
+                           Appearance="Transparent"
+                           Icon="{ui:SymbolIcon Bug24}"
+                           Click="BtnReport_Click"
+                           ToolTip="Report a Problem"
                            Visibility="{Binding IsPaneOpen, ElementName=RootNavigation,
                                         Converter={StaticResource BoolToVisibilityConverter},
                                         ConverterParameter=Invert}"/>

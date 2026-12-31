@@ -1,5 +1,28 @@
-# What's New in 2.2.1
-> 2.2.1's fixes (card pictures from Scryfall's new links, page titles, the card window on the Edit pages, the gallery's arrow keys); 2.2.0's playtest table (a work in progress), the Commander Brackets of December 14, 2026, and the commander's picture in What can I build?; 2.1.4's two-sided tokens, one row each; 2.1.3's phone lists by Dropbox; 2.1.2's phone lists; 2.1.1's two-sided tokens; and 2.1.0's deck builder.
+# What's New in 2.2.2
+> 2.2.2's hidden sets, the token's picture in Other Side, more of the playtest table (protection, hexproof, ward, evasion and more cards done for you) and smaller fixes; 2.2.1's fixes (card pictures from Scryfall's new links, page titles, the card window on the Edit pages, the gallery's arrow keys); 2.2.0's playtest table (a work in progress), the Commander Brackets of December 14, 2026, and the commander's picture in What can I build?; 2.1.4's two-sided tokens, one row each; 2.1.3's phone lists by Dropbox; 2.1.2's phone lists; 2.1.1's two-sided tokens; and 2.1.0's deck builder.
+
+## 2.2.2: Hidden sets
+- Sets you'll never collect (Alpha and Beta, the Un-sets, World Championship decks …) can be hidden: **Settings → Hidden sets → Choose Hidden Sets…**. They're left out of the Card Pool's tables, searches and filter lists and the Edit pages' card lists, so you get fewer hits. Tick a whole release, a whole section (**Hide All**), or with **▸** just one of a release's sets (its Commander decks but not the set, say).
+- Nothing is deleted: decks, imports and prices still know them, and your collection, decks, Trade Binder and Want List show every card you have.
+- **The Sets page** puts hidden releases in a **Hidden** section at the end, greyed. Right-click any tile to **Hide** or **Show** it; **Hidden: Shown / Left Out** takes them off the page. See [[hidden-sets]].
+
+## 2.2.2: Other Side shows the token
+- Picking the token on the back of a two-sided token (adding a token, or **Two-Sided… / Other Side…**) shows its picture on the right, so you can see you've got the right one. See [[two-sided-tokens]].
+
+## 2.2.2: Playtest table (work in progress)
+- **Protection, hexproof, shroud and ward:** picking a target that can't be targeted tells you why; blockers that can't block are greyed with the reason; ward asks whether its cost is paid (life is paid for you) and counters the spell or ability if not. Protection stops damage, blocks and Auras (an Aura it's protected from falls off).
+- **Blocking rules:** fear, intimidate, shadow, skulk, landwalk (nonbasic, legendary, snow and more), "can block only creatures with flying", "can't be blocked by / except by". A blocker you tap for an ability after blocking keeps blocking.
+- **Wither and infect** put -1/-1 counters on creatures; **extra land plays** from your cards are allowed by themselves (past that, the table asks).
+- **Play from exile or the graveyard:** a card a spell or ability lets you play this turn has **Play** on its menu there.
+- More cards done for you: anthems that include the card itself, damage prevention, once-each-turn triggers, triggers from the graveyard, "that much damage / life", and death triggers.
+- Resolving no longer pauses for a second on a full table.
+
+## 2.2.2: Smaller fixes
+- The Sets and Decks pages no longer show an empty card panel; elsewhere, with no card picked, the panel says so instead of showing empty labels.
+- **Collection value over time** (Statistics) and the card window's price chart space their points by date, and the last date isn't cut off.
+- Help's topic list wraps long names instead of cutting them off.
+- An empty Trade Binder, Want List or collection table says where to add cards.
+- On slower computers, the Sets page shows **Building the set list…** and a big gallery **Laying out … cards** while they work, so BoE never looks frozen.
 
 ## 2.2.1: Fixes
 - **Card pictures:** Scryfall is moving its pictures to a new format and ends most of its old ones on January 1, 2027. BoE now reads Scryfall's new picture links. Run **Update Database** once after installing so your card list has them; pictures you already have stay.

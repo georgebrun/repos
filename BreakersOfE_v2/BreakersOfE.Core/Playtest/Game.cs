@@ -40,6 +40,12 @@ namespace BreakersOfE.Playtest
     {
         public const int HandSize = 7;
 
+        /// <summary>
+        /// The table reads rules text with a few hundred different patterns; .NET keeps only the last 15 it built, so each was being
+        /// rebuilt over and over (a resolve took about a second on a full table). Kept, they're built once.
+        /// </summary>
+        static Game() => Abilities.KeepPatterns();
+
         public List<Seat> Seats { get; private set; } = new();
         public int Turn { get; private set; } = 1;
 
@@ -48,6 +54,9 @@ namespace BreakersOfE.Playtest
 
         /// <summary>The steps entered by the last step / turn move, in order (for "at the beginning of …" reminders).</summary>
         public List<Phase> LastPassed { get; private set; } = new();
+
+        /// <summary>The steps of the last move, each with whose turn it was then (Next Turn passes the end step of one turn and the upkeep of the next).</summary>
+        public List<(Phase Phase, int Seat)> LastPassedBy { get; private set; } = new();
 
         private int _stackCounter;
 
@@ -109,6 +118,25 @@ namespace BreakersOfE.Playtest
         private void DamagePlayer(Seat seat, int n)
         {
             if (n <= 0) return;
+            // "If a source would deal damage to you, prevent that damage and put an incarnation counter on this enchantment."
+            foreach (var o in seat.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities).ToList())
+                foreach (var l in Statics.Sentences(o))
+                {
+                    var m = Regex.Match(l, @"^If a source would deal damage to you, prevent that damage(?: and put an? (\w+) counter on (?:~|this \w+))?$", RegexOptions.IgnoreCase);
+                    if (!m.Success) continue;
+                    Write($"{o.ShownName}: the {n} damage to {seat.Name} is prevented.");
+                    if (m.Groups[1].Success) AddCounters(o, CardRules.Kind(m.Groups[1].Value), 1);
+                    return;
+                }
+            // "Damage that would reduce your life total to less than 1 reduces it to 1 instead" on one of their permanents.
+            if (seat.Life - n < 1 && seat.Battlefield.FirstOrDefault(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities &&
+                    Regex.IsMatch(o.ShownText ?? "", @"Damage that would reduce your life total to less than 1 reduces it to 1 instead", RegexOptions.IgnoreCase)) is { } floor)
+            {
+                int take = Math.Max(0, seat.Life - 1);
+                if (take > 0) ChangeLife(seat, -take);
+                Write($"{floor.ShownName}: the damage would bring {(seat.IsYou ? "you" : "them")} below 1, so life stays at {seat.Life}.");
+                return;
+            }
             if (seat.Life - n < 1 && seat.Emblems.Any(CardRules.LifeFloor) &&
                 seat.Battlefield.Any(o => o.IsCreatureNow && o.MergedInto == 0))
             {
@@ -143,10 +171,83 @@ namespace BreakersOfE.Playtest
         /// <summary>The players ticked for this card ("any number of target players"): seat numbers.</summary>
         private List<int> _playerTargets = new();
 
+        /// <summary>The card whose spell or ability is dealing damage now (for "if a red instant or sorcery spell you control would deal damage").</summary>
+        private GameCard? _damageSource;
+
+        /// <summary>
+        /// Damage from a spell or ability after the table's replacement effects: "If a source you control would deal damage …, it deals double
+        /// that damage instead", "If an instant or sorcery source you control would deal damage …, it deals that much damage plus 2 instead",
+        /// "If a red instant or sorcery spell you control would deal damage, it deals double that damage instead". The ones adding come first.
+        /// </summary>
+        private int WithDamageEffects(Seat seat, int n, bool combat = false, GameCard? from = null)
+        {
+            var src = from ?? _damageSource;
+            if (n <= 0 || src == null) return n;
+            int plus = 0, times = 1;
+            var why = new List<string>();
+            foreach (var o in seat.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                foreach (var line in Statics.Sentences(o))
+                {
+                    var m = Regex.Match(line, @"^If (?:an? |another )?(?<what>[\w ]*?)(?:source|spell|permanent|creature)s? you control would deal (?:noncombat )?damage(?: to [^,]+)?, it deals (?<how>double that damage|triple that damage|that much damage plus (?<plus>\d+)) (?:to that permanent or player )?instead$", RegexOptions.IgnoreCase);
+                    if (!m.Success) continue;
+                    if (combat && Regex.IsMatch(line, @"\bnoncombat\b", RegexOptions.IgnoreCase)) continue;
+                    string what = m.Groups["what"].Value.Trim();
+                    if (what.Length > 0 && !(Statics.ReadWho(what + " permanents") is { } w && WordsFit(w, src))) continue;
+                    if (Regex.IsMatch(line, @"\b(?:source|spell|creature|permanent)s? you control\b", RegexOptions.IgnoreCase) && src.Seat != seat.Index) continue;
+                    if (m.Groups["plus"].Success) { plus += int.Parse(m.Groups["plus"].Value); why.Add($"{o.ShownName} +{m.Groups["plus"].Value}"); }
+                    else { times *= m.Groups["how"].Value.StartsWith("triple", StringComparison.OrdinalIgnoreCase) ? 3 : 2; why.Add($"{o.ShownName} ×{(m.Groups["how"].Value.StartsWith("triple", StringComparison.OrdinalIgnoreCase) ? 3 : 2)}"); }
+                }
+            if (why.Count == 0) return n;
+            int total = (n + plus) * times;
+            Write($"{src.ShownName}'s {n} damage becomes {total} ({string.Join(", ", why)}).");
+            return total;
+        }
+
+        /// <summary>A damage effect whose amount the doubling (<see cref="WithDamageEffects"/>) is counted on before it's dealt; false where it's counted later or isn't this card's damage.</summary>
+        private static bool DoublesHere(Effect e, int target)
+        {
+            if (e.What is "own power" or "own" or "back" or "revealed" or "revealed mv" or "revealedmv" or "power" or "sacrificed" or "removed" or "chosen power") return false;
+            if (e.What.StartsWith("divided:") || e.What.StartsWith("each:") || e.What.StartsWith("eachpower:")) return false;
+            bool own = e.On is EffectOn.EachCreature or EffectOn.Everything ||
+                       e.What is "controller" or "opponents:creatures+walkers" or "opponents:creatures" or "each player" or "opponents+creatures";
+            return own || target > -100;                                     // one player picked by seat: DamageTo doubles it
+        }
+
+        /// <summary>The words of a group ("red instant or sorcery") fit a card, wherever it is (on the stack too).</summary>
+        private bool WordsFit(Statics.Who who, GameCard c) =>
+            who.Alternatives.Any(words => words.Where(x => !x.Equals("permanent", StringComparison.OrdinalIgnoreCase)).All(x =>
+                Regex.IsMatch(c.FaceType(c.BackUp ? 1 : 0), $@"\b{Regex.Escape(x)}\b", RegexOptions.IgnoreCase) ||
+                (Array.IndexOf(new[] { "white", "blue", "black", "red", "green" }, x.ToLowerInvariant()) is int ci && ci >= 0 && Statics.Colors(c).Contains("WUBRG"[ci]))));
+
+        /// <summary>
+        /// Combat damage prevented for this creature: "Prevent all combat damage that would be dealt to and dealt by ~", "… dealt to ~",
+        /// "… dealt to and dealt by creatures you control", or until end of turn ("No combat damage").
+        /// </summary>
+        private bool CombatPrevented(GameCard c, bool dealtBy)
+        {
+            if (c.TempKeywords.Contains("No combat damage")) return true;
+            if (AnySays(@"^Damage can't be prevented$") != null) return false;              // "Damage can't be prevented"
+            foreach (var s in Seats)
+                foreach (var o in s.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                    foreach (var said in Statics.Sentences(o))
+                    {
+                        string line = Abilities.Tilde(said, o.FaceName(o.BackUp ? 1 : 0));
+                        var m = Regex.Match(line, @"^Prevent all (?:combat )?damage that would be dealt (?<dir>to and dealt by|to|by) (?<who>.+)$", RegexOptions.IgnoreCase);
+                        if (!m.Success) continue;
+                        string dir = m.Groups["dir"].Value.ToLowerInvariant();
+                        if (dealtBy ? dir == "to" : dir == "by") continue;
+                        string who = m.Groups["who"].Value.Trim();
+                        if (who == "~") { if (o.Id == c.Id) return true; continue; }
+                        if (Statics.ReadWho(who) is { } w && Statics.Fits(w, c, c.Seat, o, s.Index, Seats)) return true;
+                    }
+            return false;
+        }
+
         /// <summary>Damage to one target: a card id on the battlefield (anyone's), -1 = you, -2 = the other players, -100 - n one player.</summary>
         private void DamageTo(Seat seat, int target, int n, string source)
         {
             if (n <= 0) return;
+            n = WithDamageEffects(seat, n);
             if (target <= -100 && -target - 100 < Seats.Count) { var hit = Seats[-target - 100]; Write($"{source} deals {n} damage to {hit.Name}."); DamagePlayer(hit, n); }
             else if (target == -1) DamagePlayer(seat, n);
             else if (target == -2) HurtOthers(seat, n, $"{source} deals {n} damage to an opponent");
@@ -215,9 +316,11 @@ namespace BreakersOfE.Playtest
             _stackCounter = s.StackCounter;
             ActiveSeat = s.ActiveSeat;
             LastPassed = new List<Phase>();
+            LastPassedBy = new List<(Phase, int)>();
             if (Log.Count > s.LogCount) Log.RemoveRange(s.LogCount, Log.Count - s.LogCount);
             Write($"Undid: {s.What}");
             RefreshStars();
+            SeeTapped();
             Changed?.Invoke();
             return true;
         }
@@ -237,7 +340,7 @@ namespace BreakersOfE.Playtest
         private void RemindDeaths(IReadOnlyList<GameCard> died)
         {
             var fresh = died.Where(d => _deathReminded.Add(d.Id)).ToList();
-            if (fresh.Count > 0) Remind(Reminders.Deaths(Seats, fresh));
+            if (fresh.Count > 0) Remind(Reminders.Deaths(Seats, fresh, Phase));
         }
 
         private void Done()
@@ -251,29 +354,96 @@ namespace BreakersOfE.Playtest
             if (_batch == 0) _deathReminded.Clear();
             if (_batch == 0)
             {
+                // Toughness 0 or lethal damage after any move, not only an ability's (a token made under "Creatures your
+                // opponents control get -1/-1", a lord leaving): to the graveyard now, not one move later.
+                _batch++;
+                try { CheckDeaths(); DropProtectedAttachments(); }
+                finally { _batch--; }
+                // Ascend: ten or more permanents and a card with ascend → the city's blessing, for the rest of the game.
+                foreach (var s in Seats.Where(s => !s.CityBlessing && s.Battlefield.Count(o => o.MergedInto == 0) >= 10))
+                    if (s.Battlefield.FirstOrDefault(o => !o.FaceDown && !o.LostAbilities && Regex.IsMatch(o.ShownText ?? "", @"(?:^|\n)Ascend\b", RegexOptions.IgnoreCase)) is { } asc)
+                    { s.CityBlessing = true; Write($"{s.Name} {s.Has} ten permanents: the city's blessing for {s.Name} ({asc.ShownName})."); }
+                if (_handOver.Count > 0) HandOverEntered();
+                // Their own cards exiled with a permanent that lets them be played: marked playable this turn (one of theirs that an
+                // opponent's card exiled is played by hand).
+                foreach (var s in Seats)
+                    foreach (var o in s.Exile.Where(o => o.PlayableTurn != Turn && PlayableWith(s, o))) o.PlayableTurn = Turn;
+                // "Play with the top card of your library revealed": turned on for them while it's out.
+                foreach (var s in Seats.Where(s => !s.TopRevealed && s.Battlefield.Any(o => !o.FaceDown && !o.LostAbilities && o.MergedInto == 0 &&
+                             Statics.Sentences(o).Any(l => Regex.IsMatch(l, @"^Play with the top card of your library revealed$", RegexOptions.IgnoreCase)))))
+                { s.TopRevealed = true; Write($"{s.Name} now {(s.IsYou ? "play" : "plays")} with the top card of {(s.IsYou ? "your" : s.Whose)} library revealed."); }
                 RefreshStars();
+                RaiseBecameTapped();
                 Changed?.Invoke();
             }
+        }
+
+        /// <summary>Whether each permanent was tapped after the last move: the ones tapped since "become tapped" (attacking, a cost, by hand).</summary>
+        private Dictionary<int, bool> _tapSeen = new();
+
+        private void RaiseBecameTapped()
+        {
+            var now = Seats.SelectMany(s => s.Battlefield.Where(o => o.MergedInto == 0)).ToList();
+            var newly = now.Where(o => o.Tapped && _tapSeen.TryGetValue(o.Id, out bool was) && !was).ToList();
+            SeeTapped();
+            if (newly.Count > 0 && Reminders.BecomesTapped(Seats, newly, ActiveSeat, Phase) is { Count: > 0 } r) Remind(r);
+        }
+
+        private void SeeTapped()
+        {
+            _tapSeen = new Dictionary<int, bool>();
+            foreach (var o in Seats.SelectMany(s => s.Battlefield.Where(o => o.MergedInto == 0))) _tapSeen[o.Id] = o.Tapped;
         }
 
         /// <summary>Every creature with a * in its power or toughness: counted again from the table as it is now (<see cref="Stars"/>).</summary>
         public void RefreshStars()
         {
+            // "Creatures lose all abilities"; "Enchanted creature … loses all other abilities".
+            var dress = Seats.SelectMany(s => s.Battlefield).Where(o => !o.FaceDown && o.MergedInto == 0 && !o.TempKeywords.Contains(GameCard.LostAll) &&
+                            Statics.Sentences(o).Any(l => Regex.IsMatch(l, @"^Creatures lose all abilities$", RegexOptions.IgnoreCase))).ToList();
+            bool allLegendary = AllLegendary();
+            foreach (var s in Seats)
+                foreach (var c in s.Battlefield) c.StaticLegendary = allLegendary && !c.IsLandNow;
+            foreach (var s in Seats)
+                foreach (var c in s.Battlefield)
+                    c.StaticLostAll = c.IsCreatureNow && dress.Count > 0 ||
+                        Seats.SelectMany(x => x.Battlefield).Any(o => o.AttachedTo == c.Id && !o.FaceDown && !o.TempKeywords.Contains(GameCard.LostAll) &&
+                            Statics.Sentences(o).Any(l => Regex.IsMatch(l, @"^Enchanted (?:creature|permanent)\b.*\bloses all (?:other )?abilities\b", RegexOptions.IgnoreCase)));
             foreach (var s in Seats)
                 foreach (var c in s.Battlefield)
                 {
-                    // "Enchanted creature gets +1/+1" (a Monster Role), "Equipped creature gets +2/+0": from what's attached to it.
+                    // "Enchanted creature gets +1/+1" (a Monster Role), "Equipped creature gets +2/+0": from what's attached to it;
+                    // "… +1/+0 for each artifact you control"; "Hellbent — … gets an additional +2/+0 as long as you have no cards in hand".
                     int ap = 0, at = 0;
-                    foreach (var o in Seats.SelectMany(x => x.Battlefield).Where(o => o.AttachedTo == c.Id && !o.FaceDown))
-                        foreach (var line in CardRules.Lines(o))
+                    foreach (var o in Seats.SelectMany(x => x.Battlefield).Where(o => o.AttachedTo == c.Id && !o.FaceDown && !o.LostAbilities))
+                        foreach (var line0 in CardRules.Lines(o))
                         {
-                            var m = Regex.Match(line, @"^(?:Enchanted|Equipped) creature gets ([+-]\d+)/([+-]\d+)(?=\.|,| and |$)(?!.*\bfor each\b)", RegexOptions.IgnoreCase);
-                            if (m.Success) { ap += int.Parse(m.Groups[1].Value); at += int.Parse(m.Groups[2].Value); }
+                            string line = Regex.Replace(line0.Trim(), @"^[\w' ]+ — ", "");
+                            var m = Regex.Match(line, @"^(?:Enchanted|Equipped) creature gets (?:an additional )?([+-]\d+)/([+-]\d+)(?: for each (?<per>[^.,]+?))?(?: (?<cond>as long as [^.]+?))?(?=\.|,| and |$)", RegexOptions.IgnoreCase);
+                            if (!m.Success)
+                            {
+                                // "As long as enchanted creature is blue, it gets +1/+1 and can't be blocked."
+                                var col = Regex.Match(line, @"^As long as (?:enchanted|equipped) creature is (\w+), it gets ([+-]\d+)/([+-]\d+)", RegexOptions.IgnoreCase);
+                                if (col.Success && Abilities.Fits(c, col.Groups[1].Value)) { ap += int.Parse(col.Groups[2].Value); at += int.Parse(col.Groups[3].Value); }
+                                continue;
+                            }
+                            if (m.Groups["cond"].Success && Statics.Holds(m.Groups["cond"].Value, o, Seats[o.Seat], Seats, ActiveSeat) != true) continue;
+                            int times = 1;
+                            if (m.Groups["per"].Success) { if (Stars.Phrase(m.Groups["per"].Value, Seats[o.Seat], Seats) is int k) times = k; else continue; }
+                            ap += int.Parse(m.Groups[1].Value) * times; at += int.Parse(m.Groups[2].Value) * times;
                         }
                     c.AttachedPower = ap; c.AttachedToughness = at;
+                    c.StaticBase = Seats.SelectMany(x => x.Battlefield).Where(o => o.AttachedTo == c.Id && !o.FaceDown && !o.LostAbilities)
+                        .SelectMany(o => Statics.Sentences(o)).Select(l => Regex.Match(l, @"^Enchanted creature (?:is .*? )?with base power and toughness (\d+/\d+)", RegexOptions.IgnoreCase))
+                        .Where(m => m.Success).Select(m => m.Groups[1].Value).LastOrDefault() ?? "";
                     if (!c.HasStar) { c.StarPower = c.StarToughness = null; continue; }
                     (c.StarPower, c.StarToughness) = Stars.Count(c, s, Seats);
                 }
+            // Lords and anthems ("Other Goblins you control get +1/+1", "Creatures your opponents control get -1/-1"): all counted first,
+            // then set, so one creature's boost doesn't change another's count halfway.
+            var boosts = Seats.SelectMany(s => s.Battlefield).Where(c => c.MergedInto == 0)
+                              .Select(c => (Card: c, Boost: Statics.Boost(c, Seats, ActiveSeat))).ToList();
+            foreach (var (c, b) in boosts) { c.StaticPower = b.Power; c.StaticToughness = b.Toughness; c.StaticFrom = b.From; }
         }
 
         // ── Starting ─────────────────────────────────────────────────────
@@ -359,6 +529,8 @@ namespace BreakersOfE.Playtest
                 seat.Hand.Add(c);
             }
             if (drawn < n) seat.DrewFromEmpty = true;                     // drawing from an empty library loses the game
+            // "Whenever an opponent draws a card" , "Whenever a player draws a card".
+            if (drawn > 0 && Reminders.Draws(Seats, seat, drawn, Phase) is { Count: > 0 } drew) Remind(drew);
             return drawn;
         }
 
@@ -454,8 +626,84 @@ namespace BreakersOfE.Playtest
             Write(seat.BottomPending > 0
                 ? $"{seat.Name} kept {seat.Hand.Count}; {seat.BottomPending} to put on the bottom."
                 : $"{seat.Name} kept {seat.Hand.Count}.");
+            AfterOpeningHands();
             Done();
         }
+
+        /// <summary>
+        /// Every player has kept and put their mulliganed cards on the bottom (this move finished it): "If this card is in your opening
+        /// hand, you may begin the game with it on the battlefield" (a Leyline) is asked now, the starting player first.
+        /// </summary>
+        /// <summary>The log line for the move being made, in place of the usual one (null: the usual one).</summary>
+        private string? _moveSays;
+
+        private void AfterOpeningHands()
+        {
+            if (!Seats.All(s => s.Kept && s.BottomPending == 0)) return;
+            int starting = Math.Max(0, ActiveSeat);
+            for (int k = 0; k < Seats.Count; k++)
+            {
+                var seat = Seats[(starting + k) % Seats.Count];
+                foreach (var card in seat.Hand.ToList())
+                {
+                    if (seat.ZoneOf(card) != Zone.Hand) continue;
+                    string text = Abilities.Tilde((card.ShownText ?? "").Replace("\r", ""), card.FaceName(0));
+                    // "If this card (~) is in your opening hand[ and you're not the starting player], you may begin the game with it
+                    // (him, her, ~) on the battlefield[ with a luck counter on it]" (a Leyline, Gemstone Caverns' kind).
+                    var begin = Regex.Match(text, @"If (?:this card|~) is in your opening hand(?<notfirst> and you're not the starting player)?, you may begin the game with (?:it|him|her|~) on the battlefield(?: with (?:an? |(?<n>\w+) )?(?<kind>[\w+/-]+) counters? on it)?\.(?<then> If you do, [^.\n]+\.)?", RegexOptions.IgnoreCase);
+                    if (begin.Success)
+                    {
+                        if (begin.Groups["notfirst"].Success && seat.Index == starting) continue;
+                        if (Ask?.Invoke(card, $"{card.ShownName} is in {(seat.IsYou ? "your" : seat.Whose)} opening hand: begin the game with it on the battlefield?") != true) continue;
+                        _batch++;
+                        _moveSays = $"{seat.Name} {(seat.IsYou ? "begin" : "begins")} the game with {card.ShownName} on the battlefield.";   // not "played"
+                        try
+                        {
+                            Move(card, Zone.Battlefield);
+                            if (begin.Groups["kind"].Success && seat.Find(card.Id) is { } on)
+                            {
+                                string kind = CardRules.Kind(begin.Groups["kind"].Value);
+                                on.Counters[kind] = on.Counters.GetValueOrDefault(kind) + (Abilities.Number(begin.Groups["n"].Value) ?? 1);
+                            }
+                        }
+                        finally { _batch--; _moveSays = null; }
+                        if (begin.Groups["then"].Success) Write($"For you to do: {begin.Groups["then"].Value.Trim().Replace("~", card.ShownName)}");
+                        continue;
+                    }
+                    // "You may reveal this card from your opening hand. If you do, at the beginning of the first upkeep, …" (a Chancellor);
+                    // "If ~ is in your opening hand and you're not the starting player, you may reveal it. If you do, …";
+                    // "If this card is in your opening hand, you may exile it. If you do, …": asked; what follows is reminded (the first
+                    // upkeep's at the first upkeep).
+                    var other = Regex.Match(text, @"(?:You may reveal (?:this card|~) from your opening hand|If (?:this card|~) is in your opening hand(?<notfirst> and you're not the starting player)?, you may (?<verb>reveal|exile) it)\.\s*(?<rest>If you do, [^\n]+)", RegexOptions.IgnoreCase);
+                    if (!other.Success) continue;
+                    if (other.Groups["notfirst"].Success && seat.Index == starting) continue;
+                    bool exile = other.Groups["verb"].Value.Equals("exile", StringComparison.OrdinalIgnoreCase);
+                    if (Ask?.Invoke(card, $"{card.ShownName} is in {(seat.IsYou ? "your" : seat.Whose)} opening hand: {(exile ? "exile" : "reveal")} it? ({other.Groups["rest"].Value.Trim().Replace("~", card.ShownName)})") != true) continue;
+                    string rest = other.Groups["rest"].Value.Trim().Replace("~", card.ShownName);
+                    Write($"{seat.Name} {(exile ? "exiled" : "revealed")} {card.ShownName} from {(seat.IsYou ? "your" : seat.Whose)} opening hand.");
+                    if (exile)
+                    {
+                        _batch++;
+                        try { Move(card, Zone.Exile); }
+                        finally { _batch--; }
+                    }
+                    var first = Regex.Match(rest, @"^If you do, at the beginning of the first upkeep, (.+)$", RegexOptions.IgnoreCase);
+                    if (first.Success) FirstUpkeepDue.Add((seat.Index, card.Id, first.Groups[1].Value.Trim()));
+                    else Write($"For you to do: {rest}");
+                }
+            }
+            // The table starts the first turn in its main phase (its upkeep is already behind): the first upkeep's reminders now.
+            if (FirstUpkeepDue.Count > 0)
+            {
+                var due = FirstUpkeepDue.Where(d => FindAny(d.CardId) != null)
+                                        .Select(d => new Reminder(FindAny(d.CardId)!, Phase.Upkeep, "At the beginning of the first upkeep, " + d.Text, Who: d.Seat)).ToList();
+                FirstUpkeepDue.Clear();
+                if (due.Count > 0) Remind(due);
+            }
+        }
+
+        /// <summary>"At the beginning of the first upkeep, …" from a card revealed from an opening hand: reminded at the game's first upkeep.</summary>
+        public List<(int Seat, int CardId, string Text)> FirstUpkeepDue { get; private set; } = new();
 
         /// <summary>After a mulligan: this card from the hand to the bottom of the library.</summary>
         public void PutOnBottom(Seat seat, GameCard card)
@@ -468,6 +716,7 @@ namespace BreakersOfE.Playtest
             seat.Library.Add(c);
             seat.BottomPending--;
             Write($"{seat.Name} put a card on the bottom.");
+            AfterOpeningHands();
             Done();
         }
 
@@ -494,6 +743,21 @@ namespace BreakersOfE.Playtest
                 bx = dying.X; by = dying.Y;
             }
             MoveCore(card, to, place, x, y, backUp, faceDown, tapped);
+            // "When ~ is put into a graveyard from anywhere, shuffle it into its owner's library" (the trigger, not the replacement):
+            // it gets there (its dies triggers are heard), then it's shuffled in.
+            if (to == Zone.Graveyard && back == null)
+            {
+                var own = Seats[card.OwnerSeat >= 0 && card.OwnerSeat < Seats.Count ? card.OwnerSeat : card.Seat];
+                if (own.Find(card.Id) is { } inGy && own.ZoneOf(inGy) == Zone.Graveyard && !inGy.LostAbilities &&
+                    Regex.IsMatch(Abilities.Tilde(inGy.ShownText ?? "", inGy.FaceName(0)), @"When ~ is put into a graveyard from anywhere, shuffle it into its owner's library", RegexOptions.IgnoreCase))
+                {
+                    _batch++;
+                    try { MoveCore(inGy, Zone.Library); ShuffleList(own.Library); }
+                    finally { _batch--; }
+                    Write($"{inGy.ShownName} was put into a graveyard: it's shuffled into {(own.IsYou ? "your" : own.Whose)} library.");
+                    Done();
+                }
+            }
             if (back == null) return;
             var owner = Seats[card.OwnerSeat >= 0 && card.OwnerSeat < Seats.Count ? card.OwnerSeat : card.Seat];
             if (owner.Find(card.Id) is not { } dead || owner.ZoneOf(dead) != Zone.Graveyard) return;
@@ -515,6 +779,25 @@ namespace BreakersOfE.Playtest
             // "If that creature would die this turn, exile it instead" (Lava Coil): exiled, not dead.
             bool exiledInstead = from == Zone.Battlefield && to == Zone.Graveyard && c.ExileIfDies;
             if (exiledInstead) to = Zone.Exile;
+            // "If ~ would be put into a graveyard from anywhere, reveal ~ and shuffle it into its owner's library instead."
+            bool shuffledInstead = false;
+            if (to == Zone.Graveyard && !c.LostAbilities &&
+                Regex.IsMatch(Abilities.Tilde(c.ShownText ?? "", c.FaceName(0)), @"If ~ would be put into a graveyard from anywhere, reveal ~ and shuffle it into its owner's library instead", RegexOptions.IgnoreCase))
+            { to = Zone.Library; shuffledInstead = true; }
+            // "If a creature you control that's enchanted would die, return it to its owner's hand instead."
+            if (from == Zone.Battlefield && to == Zone.Graveyard && c.IsCreatureNow &&
+                Seats.SelectMany(x => x.Battlefield).Any(o => o.AttachedTo == c.Id && o.FaceType(0).Contains("Aura", StringComparison.OrdinalIgnoreCase)) &&
+                seat.Battlefield.FirstOrDefault(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities &&
+                    Statics.Sentences(o).Any(l => Regex.IsMatch(l, @"^If a creature you control that's enchanted would die, return it to its owner's hand instead$", RegexOptions.IgnoreCase))) is { } saver)
+            { to = Zone.Hand; Write($"{saver.ShownName}: {c.ShownName} would die, but it goes to its owner's hand instead."); }
+            // Madness: discarded, it's exiled instead, and may be cast for its madness cost (this turn, from exile).
+            bool madness = from == Zone.Hand && to == Zone.Graveyard && !c.LostAbilities &&
+                           Regex.IsMatch(c.ShownText ?? "", @"(?:^|\n)Madness \{", RegexOptions.IgnoreCase);
+            if (madness)
+            {
+                to = Zone.Exile;
+                if (Reminders.ToGraveyard(Seats, c, Zone.Hand, c.OwnerSeat >= 0 ? c.OwnerSeat : c.Seat, Phase, discardOnly: true) is { Count: > 0 } disc) Remind(disc);
+            }
 
             Remember(MoveWhat(c, to));
             if (from == Zone.Library && to != Zone.Library && !faceDown) _shownFromLibrary?.Add(c.Id);   // off the library by a card: shown to the table
@@ -522,7 +805,18 @@ namespace BreakersOfE.Playtest
             {
                 seat.CreaturesDied++;
                 _diedPending.Add(c);             // its "When ~ dies" (Curious Farm Animals, sacrificed for its own ability): reminded once the move is done
+                // "Whenever equipped creature dies, draw two cards" , "When enchanted creature dies, return that card …": the
+                // Equipment or Aura on it says so (it comes off as the creature goes, so it's heard now).
+                var onIt = Seats.SelectMany(s2 => s2.Battlefield).Where(o => o.AttachedTo == c.Id && !o.FaceDown && !o.LostAbilities).ToList();
+                var heardOnIt = onIt.SelectMany(o => (o.ShownText ?? "").Replace("\r", "").Split('\n').Select(l => l.Trim())
+                                    .Where(l => Regex.IsMatch(l, @"^When(?:ever)? (?:equipped|enchanted) creature dies\b", RegexOptions.IgnoreCase))
+                                    .Select(l => new Reminder(o, Phase, l + $" ({c.ShownName})"))).ToList();
+                if (heardOnIt.Count > 0) Remind(heardOnIt);
             }
+            // Discards, "a card is put into an opponent's graveyard", "an artifact is put into a graveyard from the battlefield", its own
+            // "When ~ is put into a graveyard from anywhere".
+            if (to == Zone.Graveyard && from != Zone.Graveyard &&
+                Reminders.ToGraveyard(Seats, c, from.Value, c.OwnerSeat >= 0 ? c.OwnerSeat : c.Seat, Phase) is { Count: > 0 } toGy) Remind(toGy);
             if (from == Zone.Battlefield && to != Zone.Battlefield) LeaveTogether(seat, c, to, place);
             if (from == Zone.Battlefield && to != Zone.Battlefield && c.CopiedFrom != null) { c.Card = c.CopiedFrom; c.CopiedFrom = null; }   // a Clone is a Clone again
             seat.ZoneList(from.Value).Remove(c);
@@ -536,6 +830,7 @@ namespace BreakersOfE.Playtest
             }
             if ((from == Zone.Battlefield || from == Zone.Stack) && to != Zone.Battlefield && to != Zone.Stack) c.Reset();
 
+            if (from == Zone.Battlefield && to != Zone.Battlefield) LeftBattlefield(c);
             if (c.IsToken && to != Zone.Battlefield)
             {
                 Write($"{c.FaceName(0)} (token) left the battlefield and is gone.");
@@ -566,7 +861,8 @@ namespace BreakersOfE.Playtest
                 if (from != Zone.Battlefield && !c.FaceDown) Enters(seat, c);
                 // "When ~ enters, …" (Minsc & Boo's Boo): a reminder, with Do it when the table can read it.
                 if (from != Zone.Battlefield && !c.FaceDown && Reminders.Enters(c, Phase) is { Count: > 0 } entered0 &&
-                    entered0.Where(r => InterveningIfHolds(seat, r.Text)).ToList() is { Count: > 0 } entered) Remind(entered);
+                    entered0.Where(r => InterveningIfHolds(seat, r.Text) &&
+                                        !(c.Tapped && Regex.IsMatch(r.Text, @"\benters untapped\b", RegexOptions.IgnoreCase))).ToList() is { Count: > 0 } entered) Remind(entered);   // Q Continuum that entered tapped: no "enters untapped"
                 // "Whenever a land you control enters, if you control seven or more lands, …" (Nissa, Vastwood Seer), landfall.
                 if (from != Zone.Battlefield && !c.FaceDown && c.FaceType(c.BackUp ? 1 : 0).Contains("Land", StringComparison.OrdinalIgnoreCase) &&
                     Reminders.LandEnters(seat, Phase) is { Count: > 0 } landfall) Remind(landfall);
@@ -579,10 +875,13 @@ namespace BreakersOfE.Playtest
                 {
                     string castType = c.FaceDown ? "Creature" : c.FaceType(c.BackUp ? 1 : 0);
                     seat.SpellsCast++;
+                    seat.CastTypes.Add(castType + (c.FaceDown ? "" : " " + c.ShownName));
                     if (!castType.Contains("Creature", StringComparison.OrdinalIgnoreCase)) seat.NoncreatureCast++;
                     if (castType.Contains("Instant", StringComparison.OrdinalIgnoreCase) || castType.Contains("Sorcery", StringComparison.OrdinalIgnoreCase)) seat.InstantSorceryCast++;
                     // "Whenever you cast an instant or sorcery spell, …" (Metallurgic Summonings): a reminder, with Do it when the table can read it.
                     if (Reminders.Casts(seat, c, Phase) is { Count: > 0 } onCast) Remind(onCast);
+                    // "Whenever an opponent casts a spell" , "Whenever a player casts …".
+                    if (Reminders.OthersCast(Seats, seat, c, Phase) is { Count: > 0 } theyCast) Remind(theyCast);
                 }
                 c.StackOrder = ++_stackCounter;
                 if (from == Zone.Command && c.IsCommander)
@@ -597,11 +896,109 @@ namespace BreakersOfE.Playtest
                 else list.Insert(0, c);
             }
             if (exiledInstead) Write($"{c.ShownName} would die, but it's exiled instead.");
-            Write(MoveLine(seat, c, from.Value, to, place) +
+            if (shuffledInstead)
+            {
+                ShuffleList(seat.Library);
+                Write($"{c.ShownName} would go to the graveyard: it's revealed and shuffled into {(seat.IsYou ? "your" : seat.Whose)} library instead.");
+                Done();
+                return;
+            }
+            if (from == Zone.Exile && to != Zone.Stack) c.Madness = false;
+            if (madness)
+            {
+                c.Madness = true;
+                c.PlayableTurn = Turn;
+                string mc = Regex.Match(c.ShownText ?? "", @"(?:^|\n)Madness ((?:\{[^}]+\})+)", RegexOptions.IgnoreCase).Groups[1].Value;
+                Write($"{seat.Name} discarded {c.ShownName} with madness: it's exiled instead. Cast it for {mc} now (marked Playable this turn), or put it into the graveyard.");
+                Done();
+                return;
+            }
+            Write((_moveSays ?? MoveLine(seat, c, from.Value, to, place)) +
                   (to == Zone.Battlefield && from != Zone.Battlefield && c.Tapped ? " It entered tapped." :
                    to == Zone.Stack && c.PendingTapped ? " It enters tapped." : ""));
             Done();
             if (to == Zone.Battlefield && from != Zone.Battlefield) Settle();     // a 0/0 with no counters, a creature entering under a -1/-1 effect
+        }
+
+        /// <summary>
+        /// A permanent left the battlefield: the cards it exiled "until ~ leaves the battlefield" (or with "When ~ leaves the battlefield,
+        /// return the exiled card …") come back under their owners' control, and its own
+        /// "When ~ leaves the battlefield, …" lines are reminded.
+        /// </summary>
+        private void LeftBattlefield(GameCard c)
+        {
+            _batch++;
+            try
+            {
+                // Only "until ~ leaves" / "return the exiled card": cards it lets you play from exile stay there.
+                var back = ReturnsWhenLeaves(c) ? Seats.SelectMany(s => s.Exile.Where(o => o.ExiledWith == c.Id)).ToList() : new List<GameCard>();
+                foreach (var o in back)
+                {
+                    o.ExiledWith = 0;
+                    var owner = Seats[o.Seat];
+                    Move(o, Zone.Battlefield, Place.Top, 0.5, 0.5);
+                    Write($"{c.ShownName} left the battlefield: {o.ShownName} returns to the battlefield under {owner.Whose} control.");
+                }
+            }
+            finally { _batch--; }
+            if (Reminders.Leaves(c, Phase) is { Count: > 0 } leaving) Remind(leaving);
+        }
+
+        /// <summary>
+        /// A card exiled by this ability: when its source says it comes back ("until ~ leaves the battlefield", "When ~ leaves the battlefield,
+        /// return the exiled card"), it's marked as exiled with the source, so it comes back when the source leaves.
+        /// </summary>
+        private static bool ReturnsWhenLeaves(GameCard source) =>
+            Regex.IsMatch(source.ShownText ?? "", @"\buntil (?:~|this \w+|" + Regex.Escape(source.ShownName) + @") leaves the battlefield\b|\bleaves the battlefield, return the exiled cards?\b", RegexOptions.IgnoreCase);
+
+        /// <summary>Asks the player at the table a yes/no question (a shock land's 2 life): set by the window; null answers no.</summary>
+        public Func<GameCard, string, bool>? Ask { get; set; }
+
+        /// <summary>The table's pick from a list (a card name, a color): the card, the question, the choices; an answer not in the list is taken as typed. Null: none.</summary>
+        public Func<GameCard, string, IReadOnlyList<string>, string?>? Choose { get; set; }
+
+        /// <summary>
+        /// A land that enters tapped unless something holds: "unless you control two or more other lands" (or "two or fewer"), "unless you
+        /// control a Swamp or a Mountain", "unless you control two or more basic lands", "If you control two or more other lands, ~ enters tapped",
+        /// "you may reveal a Swamp or Mountain card from your hand. If you don't, ~ enters tapped" (revealed for you when you have one), and
+        /// "you may pay 2 life. If you don't, it enters tapped" (asked). Null: it enters untapped; otherwise why it's tapped.
+        /// </summary>
+        private string? EntersTappedNow(Seat seat, GameCard c)
+        {
+            var lands = seat.Battlefield.Where(o => o.Id != c.Id && o.MergedInto == 0 && o.IsLandNow).ToList();
+            foreach (var said in Statics.Sentences(c))
+            {
+                string line = Abilities.Tilde(said, c.FaceName(c.BackUp ? 1 : 0));
+                Match m;
+                if ((m = Regex.Match(line, @"^~ enters tapped unless you control (\w+) or (more|fewer) other lands$", RegexOptions.IgnoreCase)).Success && Abilities.Number(m.Groups[1].Value) is int k)
+                    return (m.Groups[2].Value.Equals("more", StringComparison.OrdinalIgnoreCase) ? lands.Count >= k : lands.Count <= k) ? null : $"you control {lands.Count} other land{(lands.Count == 1 ? "" : "s")}";
+                if ((m = Regex.Match(line, @"^~ enters tapped unless you control (\w+) or more basic lands$", RegexOptions.IgnoreCase)).Success && Abilities.Number(m.Groups[1].Value) is int b)
+                {
+                    int basics = lands.Count(o => o.TypeNow.Contains("Basic", StringComparison.OrdinalIgnoreCase));
+                    return basics >= b ? null : $"you control {basics} basic land{(basics == 1 ? "" : "s")}";
+                }
+                if ((m = Regex.Match(line, @"^~ enters tapped unless you control an? (\w+)(?: or an? (\w+))?$", RegexOptions.IgnoreCase)).Success)
+                {
+                    var kinds = new[] { m.Groups[1].Value, m.Groups[2].Value }.Where(x => x.Length > 0).ToList();
+                    return lands.Any(o => kinds.Any(kd => Regex.IsMatch(o.TypeNow, $@"\b{Regex.Escape(kd)}\b", RegexOptions.IgnoreCase))) ? null : $"you control no {string.Join(" or ", kinds)}";
+                }
+                if ((m = Regex.Match(line, @"^If you control (\w+) or more other lands, ~ enters tapped$", RegexOptions.IgnoreCase)).Success && Abilities.Number(m.Groups[1].Value) is int o2)
+                    return lands.Count >= o2 ? $"you control {lands.Count} other lands" : null;
+                if ((m = Regex.Match(line, @"^As ~ enters, you may reveal an? (\w+)(?: or (\w+))? card from your hand$", RegexOptions.IgnoreCase)).Success)
+                {
+                    var kinds = new[] { m.Groups[1].Value, m.Groups[2].Value }.Where(x => x.Length > 0).ToList();
+                    if (seat.Hand.FirstOrDefault(h => kinds.Any(kd => Regex.IsMatch(h.FaceType(0), $@"\b{Regex.Escape(kd)}\b", RegexOptions.IgnoreCase))) is { } shown)
+                    { Write($"{seat.Name} reveals {shown.ShownName} for {c.ShownName}: it enters untapped."); return null; }
+                    return $"no {string.Join(" or ", kinds)} card to reveal";
+                }
+                if ((m = Regex.Match(line, @"^As ~ enters, you may pay (\w+) life$", RegexOptions.IgnoreCase)).Success && Abilities.Number(m.Groups[1].Value) is int life)
+                {
+                    bool pay = Ask?.Invoke(c, $"{c.ShownName}: pay {life} life so it enters untapped? (No: it enters tapped.)") == true;
+                    if (pay) { seat.Life -= life; Write($"{seat.Name} paid {life} life for {c.ShownName}: {seat.Life}. It enters untapped."); return null; }
+                    return $"{life} life not paid";
+                }
+            }
+            return null;
         }
 
         /// <summary>A copy of a deck line to change (a token copy "except it's a 4/4 black Zombie").</summary>
@@ -627,6 +1024,17 @@ namespace BreakersOfE.Playtest
         private void Enters(Seat seat, GameCard c)
         {
             if (CardRules.EntersTapped(c) && !c.Tapped) { c.Tapped = true; Write($"{c.ShownName} enters tapped."); }
+            else if (!c.Tapped && EntersTappedNow(seat, c) is { } why) { c.Tapped = true; Write($"{c.ShownName} enters tapped ({why})."); }
+            // "Creatures your opponents control enter tapped" (Urabrask), "Artifacts and creatures your opponents control enter tapped".
+            if (!c.Tapped)
+                foreach (var s in Seats)
+                    foreach (var o in s.Battlefield.Where(o => o.Id != c.Id && !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                        foreach (var line in Statics.Sentences(o))
+                        {
+                            var m = Regex.Match(line, @"^(.+?) enter tapped$", RegexOptions.IgnoreCase);
+                            if (m.Success && !c.Tapped && Statics.ReadWho(m.Groups[1].Value) is { } w && Statics.Fits(w, c, seat.Index, o, s.Index, Seats))
+                            { c.Tapped = true; Write($"{c.ShownName} enters tapped ({o.ShownName})."); }
+                        }
             bool was = _effectCounters;
             _effectCounters = true;                                  // replacement effects (Benevolent Hydra) count these
             try
@@ -640,6 +1048,64 @@ namespace BreakersOfE.Playtest
                     c.Counters[kind] = had + put;
                     Write($"{c.ShownName} enters with {put} {kind} counter{(put == 1 ? "" : "s")}.");
                 }
+                // "Legendary creatures you control enter with an additional +1/+1 counter on them" (a Saga's lord, Rosheen's kind).
+                if (c.IsCreatureNow)
+                    foreach (var o in seat.Battlefield.Where(o => o.Id != c.Id && !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                        foreach (var l in Statics.Sentences(o))
+                        {
+                            var m = Regex.Match(l, @"^(.+?) enter with an additional \+1/\+1 counter on (?:it|them)$", RegexOptions.IgnoreCase);
+                            if (!m.Success || Statics.ReadWho(m.Groups[1].Value) is not { } w || !Statics.Fits(w, c, seat.Index, o, seat.Index, Seats)) continue;
+                            int put = WithBonus(c, "+1/+1", 1);
+                            c.Counters["+1/+1"] = c.Counters.GetValueOrDefault("+1/+1") + put;
+                            Write($"{o.ShownName}: {c.ShownName} enters with an additional +1/+1 counter.");
+                        }
+                // "As this artifact enters, choose a (nonland) card name"; "As this Aura enters, choose a color".
+                if (!c.LostAbilities)
+                {
+                    string own = Abilities.Tilde(c.ShownText ?? "", c.FaceName(0));
+                    var nm = Regex.Match(own, @"As (?:~|this \w+) enters, choose a (nonland )?card name", RegexOptions.IgnoreCase);
+                    if (nm.Success && Choose != null)
+                    {
+                        var names = Seats.SelectMany(s => s.Library.Concat(s.Hand).Concat(s.Battlefield).Concat(s.Graveyard).Concat(s.Exile).Concat(s.Command))
+                                         .Where(o => !nm.Groups[1].Success || !o.FaceType(0).Contains("Land", StringComparison.OrdinalIgnoreCase))
+                                         .Select(o => o.FaceName(0)).Where(n => n.Length > 0).Distinct().OrderBy(n => n).ToList();
+                        if (Choose(c, $"{c.ShownName}: choose a {(nm.Groups[1].Success ? "nonland " : "")}card name.", names) is { Length: > 0 } picked)
+                        { c.ChosenName = picked.Trim(); Write($"{c.ShownName}: the chosen name is {c.ChosenName}."); }
+                    }
+                    if (Regex.IsMatch(own, @"As (?:~|this \w+) enters, choose a color", RegexOptions.IgnoreCase) && Choose != null &&
+                        Choose(c, $"{c.ShownName}: choose a color.", new[] { "White", "Blue", "Black", "Red", "Green" }) is { Length: > 0 } col)
+                    { c.ChosenColor = col.Trim(); Write($"{c.ShownName}: the chosen color is {c.ChosenColor.ToLowerInvariant()}."); }
+                }
+                // "This artifact enters under the control of an opponent of your choice": handed over once the move is done.
+                if (!c.LostAbilities && Regex.IsMatch(c.ShownText ?? "", @"enters under the control of an opponent of your choice", RegexOptions.IgnoreCase))
+                    _handOver.Add(c.Id);
+                // A Saga enters with a lore counter: chapter I.
+                if (c.TypeNow.Contains("Saga", StringComparison.OrdinalIgnoreCase) && Reminders.FinalChapter(c) > 0 && c.Counters.GetValueOrDefault("Lore") == 0)
+                {
+                    c.Counters["Lore"] = 1;
+                    Write($"{c.ShownName} enters with a lore counter.");
+                    SagaChapter(c, 1);
+                }
+                // Riot (its own, or "Nontoken creatures you control have riot"): a +1/+1 counter or haste.
+                if (c.IsCreatureNow && HasRiot(seat, c))
+                {
+                    bool counter = Ask?.Invoke(c, $"Riot — {c.ShownName}: enter with a +1/+1 counter? (No: it has haste.)") ?? true;
+                    if (counter) { c.Counters["+1/+1"] = c.Counters.GetValueOrDefault("+1/+1") + WithBonus(c, "+1/+1", 1); Write($"{c.ShownName} (riot) enters with a +1/+1 counter."); }
+                    else { c.TempKeywords.Add("Haste"); Write($"{c.ShownName} (riot) has haste."); }
+                }
+                // Fabricate N: N +1/+1 counters on it, or N 1/1 colorless Servo artifact creature tokens.
+                if (!c.LostAbilities && Regex.Match(c.ShownText ?? "", @"(?:^|\n)Fabricate (\d+)", RegexOptions.IgnoreCase) is { Success: true } fab)
+                {
+                    int k = int.Parse(fab.Groups[1].Value);
+                    bool counters = Ask?.Invoke(c, $"Fabricate {k} — {c.ShownName}: put {k} +1/+1 counter{(k == 1 ? "" : "s")} on it? (No: {k} 1/1 Servo token{(k == 1 ? "" : "s")}.)") ?? true;
+                    if (counters) { c.Counters["+1/+1"] = c.Counters.GetValueOrDefault("+1/+1") + WithBonus(c, "+1/+1", k); Write($"{c.ShownName} (fabricate) enters with {k} +1/+1 counter{(k == 1 ? "" : "s")}."); }
+                    else
+                    {
+                        _batch++;
+                        try { CreateToken(seat, new DeckCard { Name = "Servo", TypeLine = "Token Artifact Creature — Servo", Power = "1", Toughness = "1", ManaCost = "", OracleText = "" }, Math.Min(0.95, c.X + 0.06), c.Y, count: k); }
+                        finally { _batch--; }
+                    }
+                }
                 // Evolve: each other creature of theirs with evolve gets a +1/+1 counter if this one is bigger in power or toughness.
                 if (c.IsCreatureNow && c.PowerNow is int p && c.ToughnessNow is int t)
                     foreach (var o in seat.Battlefield.Where(o => o.Id != c.Id && o.MergedInto == 0 && !o.FaceDown && o.IsCreatureNow && CardRules.HasEvolve(o)).ToList())
@@ -652,6 +1118,105 @@ namespace BreakersOfE.Playtest
             }
             finally { _effectCounters = was; }
             c.ChosenX = 0;                                                       // used: not again if it comes back
+            // "Whenever another creature you control enters" (Soul Warden's kind), constellation, "Whenever an artifact … enters".
+            if (Reminders.OthersEnter(Seats, c, Phase) is { Count: > 0 } others &&
+                others.Where(r => InterveningIfHolds(Seats[r.Card.Seat], r.Text)).ToList() is { Count: > 0 } heard) Remind(heard);
+        }
+
+        /// <summary>
+        /// "for each other attacking Goblin" (battle cry's kind, an attacking lord's pump), "for each attacking creature": counted from
+        /// the creatures attacking now. Null: not that kind of count.
+        /// </summary>
+        private int? AttackingCount(string per, GameCard source, Seat seat)
+        {
+            var m = Regex.Match(per.Trim().TrimEnd('.'), @"^(other )?attacking (.+?)(?: you control)?$", RegexOptions.IgnoreCase);
+            if (!m.Success) return null;
+            string kind = m.Groups[2].Value.Trim();
+            if (Regex.IsMatch(kind, @"^creatures?$", RegexOptions.IgnoreCase)) kind = "creature";
+            else kind = kind.EndsWith("ves", StringComparison.OrdinalIgnoreCase) ? kind[..^3] + "f" : Regex.Replace(kind, @"s$", "");   // "Goblins" → "Goblin", "Elves" → "Elf"
+            return seat.Battlefield.Count(o => o.Attacking && o.MergedInto == 0 && (!m.Groups[1].Success || o.Id != source.Id) && Abilities.Fits(o, kind));
+        }
+
+        /// <summary>Permanents that enter under an opponent's control ("an opponent of your choice"): given to them as the move ends.</summary>
+        private readonly List<int> _handOver = new();
+
+        private void HandOverEntered()
+        {
+            foreach (var id in _handOver.ToList())
+            {
+                _handOver.Remove(id);
+                if (FindAny(id) is not { } c || Seats[c.Seat].ZoneOf(c) != Zone.Battlefield) continue;
+                var opponents = Seats.Where(s => s.Index != c.Seat).ToList();
+                if (opponents.Count == 0) continue;
+                var to = opponents[0];
+                if (opponents.Count > 1 && Choose?.Invoke(c, $"{c.ShownName} enters under the control of an opponent of your choice:", opponents.Select(s => s.Name).ToList()) is { } who)
+                    to = opponents.FirstOrDefault(s => s.Name == who) ?? to;
+                _batch++;
+                try { TakeUnderControl(c, to, Zone.Battlefield, c.X, c.Y); }
+                finally { _batch--; }
+                Write($"{c.ShownName} enters under {(to.IsYou ? "your" : to.Whose)} control.");
+            }
+        }
+
+        /// <summary>Sagas whose last chapter has been reached: sacrificed as the step ends (its chapter is done by then).</summary>
+        private readonly List<int> _sagaDone = new();
+
+        /// <summary>
+        /// A lore counter went on a Saga (to <paramref name="lore"/>): that chapter's ability. "This Saga gains "…"" is done by the table
+        /// (the ability is its own from then on); anything else is reminded (with Do it where the table can read it). Its last chapter:
+        /// sacrificed once the step is over.
+        /// </summary>
+        private void SagaChapter(GameCard saga, int lore)
+        {
+            if (!saga.TypeNow.Contains("Saga", StringComparison.OrdinalIgnoreCase)) return;
+            var chapters = Reminders.Chapters(saga);
+            int final = chapters.SelectMany(x => x.Chapters).DefaultIfEmpty(0).Max();
+            if (final == 0) return;
+            var heard = new List<Reminder>();
+            foreach (var (nums, line) in chapters.Where(x => x.Chapters.Contains(lore)))
+            {
+                string body = Regex.Replace(line, @"^[IVX, ]+ — ", "");
+                var gains = Regex.Match(body, @"^This Saga gains [""“](.+)[""”]\.?$", RegexOptions.IgnoreCase);
+                if (gains.Success)
+                {
+                    saga.Gained = (saga.Gained.Length > 0 ? saga.Gained + "\n" : "") + Regex.Replace(gains.Groups[1].Value, @"'([A-Z][^']*)'", "\"$1\"");
+                    Write($"{saga.ShownName} (chapter {lore}) gains \"{gains.Groups[1].Value}\".");
+                    continue;
+                }
+                heard.Add(new Reminder(saga, Phase, line));
+            }
+            if (heard.Count > 0) Remind(heard);
+            if (lore >= final && !_sagaDone.Contains(saga.Id))
+            {
+                _sagaDone.Add(saga.Id);
+                Write($"{saga.ShownName} reached its last chapter: it's sacrificed once that chapter is done (as the step ends).");
+            }
+        }
+
+        /// <summary>Sagas past their last chapter: to the graveyard (as a step ends, or when their lore counters are already there).</summary>
+        private void SacrificeDoneSagas()
+        {
+            foreach (var id in _sagaDone.ToList())
+            {
+                _sagaDone.Remove(id);
+                if (FindAny(id) is { } saga && Seats[saga.Seat].ZoneOf(saga) == Zone.Battlefield &&
+                    saga.Counters.GetValueOrDefault("Lore") >= Reminders.FinalChapter(saga) && Reminders.FinalChapter(saga) > 0)
+                {
+                    Write($"{saga.ShownName} is sacrificed (its last chapter is done).");
+                    Move(saga, Zone.Graveyard);
+                }
+            }
+        }
+
+        /// <summary>Riot: printed on it, or given by "Nontoken creatures you control have riot" / "Creatures you control have riot".</summary>
+        private bool HasRiot(Seat seat, GameCard c)
+        {
+            if (!c.LostAbilities && Regex.IsMatch(c.ShownText ?? "", @"(?:^|\n)Riot(?: \(|$|\n)", RegexOptions.IgnoreCase | RegexOptions.Multiline)) return true;
+            foreach (var o in seat.Battlefield.Where(o => o.Id != c.Id && !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                foreach (var l in Statics.Sentences(o))
+                    if (Regex.Match(l, @"^(.+?) have riot$", RegexOptions.IgnoreCase) is { Success: true } m &&
+                        Statics.ReadWho(m.Groups[1].Value) is { } w && Statics.Fits(w, c, seat.Index, o, seat.Index, Seats)) return true;
+            return false;
         }
 
         private static string MoveWhat(GameCard c, Zone to) => to switch
@@ -827,6 +1392,9 @@ namespace BreakersOfE.Playtest
                 Write($"Suspend: the last time counter came off {c.ShownName}: cast it without paying its mana cost.");
             }
             Write($"{Seats[card.Seat].Name}: {c.ShownName} has {(next == 0 ? "no" : next.ToString())} {kind} counter{(next == 1 ? "" : "s")}.");
+            // A lore counter on a Saga (proliferate, by hand, the precombat main phase): each chapter reached.
+            if (next > now && kind.Equals("Lore", StringComparison.OrdinalIgnoreCase) && Seats[c.Seat].ZoneOf(c) == Zone.Battlefield)
+                for (int ch = now + 1; ch <= next; ch++) SagaChapter(c, ch);
             Done();
             // A planeswalker with no loyalty left (or a battle with no defense) goes to the graveyard, whatever took the last one off.
             var seatNow = Seats[c.Seat];
@@ -931,6 +1499,7 @@ namespace BreakersOfE.Playtest
             count = Math.Clamp(count, 1, 100);
             string name = CardFaces.Sides(token.Name)[0];
             Remember(count == 1 ? $"Create {name}" : $"Create {count} {name}");
+            count = Math.Clamp(TokensAfterEffects(seat, token, count), 1, 100);
             GameCard first = null!;
             for (int i = 0; i < count; i++)
             {
@@ -954,8 +1523,18 @@ namespace BreakersOfE.Playtest
         public void ChangeLife(Seat seat, int delta)
         {
             if (delta == 0) return;
+            // "Players can't gain life", "Your opponents can't gain life", "You can't gain life".
+            if (delta > 0 && Seats.SelectMany(s => s.Battlefield.Select(o => (s, o))).FirstOrDefault(p => !p.o.FaceDown && p.o.MergedInto == 0 && !p.o.LostAbilities &&
+                    Statics.Sentences(p.o).Any(l => Regex.IsMatch(l, @"^Players can't gain life$", RegexOptions.IgnoreCase) ||
+                                                    p.s.Index == seat.Index && Regex.IsMatch(l, @"^You can't gain life$", RegexOptions.IgnoreCase) ||
+                                                    p.s.Index != seat.Index && Regex.IsMatch(l, @"^Your opponents can't gain life$", RegexOptions.IgnoreCase))) is { o: { } stop })
+            {
+                Write($"{stop.ShownName}: {seat.Name} can't gain life (would have gained {delta}).");
+                return;
+            }
             Remember(delta > 0 ? $"Gain {delta} life" : $"Lose {-delta} life");
             seat.Life += delta;
+            if (delta < 0) seat.LifeLostThisTurn -= delta;
             Write($"{seat.Name} {(delta > 0 ? "gained" : "lost")} {Math.Abs(delta)} life: {seat.Life}.");
             Done();
         }
@@ -975,6 +1554,7 @@ namespace BreakersOfE.Playtest
         {
             Remember($"Turn {Turn + 1}");
             LastPassed = new List<Phase>();
+            LastPassedBy = new List<(Phase, int)>();
             int turn = Turn;
             do StepCore(seat, draw); while (!(Turn > turn && Phase == Phase.Main1) && !(Turn > turn && Phase == Phase.Upkeep && UpkeepDue.Count > 0));
             // The upkeep asks something (Pact of Negation, Phyrexian Arena, cumulative upkeep): the turn waits in the upkeep
@@ -1001,6 +1581,7 @@ namespace BreakersOfE.Playtest
         {
             Remember(Phase == Phase.End ? $"Turn {Turn + 1}" : $"To {PhaseName(Next(Phase))}");
             LastPassed = new List<Phase>();
+            LastPassedBy = new List<(Phase, int)>();
             StepCore(seat, draw);
             Done();
         }
@@ -1011,6 +1592,7 @@ namespace BreakersOfE.Playtest
             if (target == Phase) return;
             Remember($"To {PhaseName(target)}");
             LastPassed = new List<Phase>();
+            LastPassedBy = new List<(Phase, int)>();
             int turn = Turn;
             do StepCore(seat, draw); while (Phase != target && !(Turn > turn && Phase == Phase.Upkeep && UpkeepDue.Count > 0));
             UpkeepThen = Phase != target ? (target, draw) : null;               // waits in the upkeep to ask first
@@ -1023,6 +1605,7 @@ namespace BreakersOfE.Playtest
         private void StepCore(Seat _, bool draw)
         {
             if (Phase == Phase.Combat) EndCombatCore();                    // leaving combat: nobody's attacking or blocking any more
+            SacrificeDoneSagas();
             EmptyPools(Phase == Phase.End);
             var seat = Active;                                           // the step belongs to the player whose turn it is
             if (Phase == Phase.End)
@@ -1033,7 +1616,7 @@ namespace BreakersOfE.Playtest
                         c.Damage = 0; c.PowerMod = 0; c.ToughnessMod = 0; c.TempKeywords.Clear(); c.ExileIfDies = false; c.ColorNow = "";
                         if (c.Animated.EndsWith("|eot")) c.Animated = "";             // "… until end of turn"
                     }
-                foreach (var s in Seats) { s.CreaturesDied = 0; s.AttackedThisTurn = false; s.SpellsCast = s.NoncreatureCast = s.InstantSorceryCast = 0; }
+                foreach (var s in Seats) { s.CreaturesDied = 0; s.AttackedThisTurn = false; s.SpellsCast = s.NoncreatureCast = s.InstantSorceryCast = 0; s.CastTypes.Clear(); s.LifeLostThisTurn = 0; s.LandsPlayedThisTurn = 0; s.ExtraLandsThisTurn = 0; }
                 Turn++;
                 if (Seats.Count > 1) ActiveSeat = (ActiveSeat + 1) % Seats.Count;      // the turn passes round the table
                 // A player skipping turns (Ral Zarek's −7): their turn is skipped whole (no untap, upkeep or draw); it passes on.
@@ -1045,11 +1628,34 @@ namespace BreakersOfE.Playtest
                     if (Seats.Count > 1) ActiveSeat = (ActiveSeat + 1) % Seats.Count;
                 }
                 seat = Active;
-                foreach (var c in seat.Battlefield)
+                bool ice = AnySays(@"^Creatures with ice counters on them don't untap during their controllers' untap steps$") != null;
+                var orb = Seats.SelectMany(s => s.Battlefield).FirstOrDefault(o => !o.Tapped && !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities &&
+                              Statics.Sentences(o).Any(l => Regex.IsMatch(l, @"^As long as (?:~|this artifact) is untapped, players can't untap more than (\w+) permanents during their untap steps$", RegexOptions.IgnoreCase)));
+                var willUntap = new List<GameCard>();
+                foreach (var c in seat.Battlefield.Where(c => c.Tapped))
                 {
-                    if (c.Tapped && CardRules.DoesntUntap(c)) { Write($"{c.ShownName} doesn't untap during the untap step."); continue; }
-                    c.Tapped = false;
+                    if (CardRules.DoesntUntap(c)) { Write($"{c.ShownName} doesn't untap during the untap step."); continue; }
+                    if (ice && c.Counters.GetValueOrDefault("Ice") > 0) { Write($"{c.ShownName} has an ice counter: it doesn't untap."); continue; }
+                    willUntap.Add(c);
                 }
+                // "Players can't untap more than two permanents during their untap steps": all of them when that's two or fewer,
+                // otherwise the player picks which by hand.
+                int most = orb == null ? int.MaxValue
+                         : Abilities.Number(Statics.Sentences(orb).Select(l => Regex.Match(l, @"can't untap more than (\w+) permanents", RegexOptions.IgnoreCase))
+                                                                  .First(x => x.Success).Groups[1].Value) ?? 2;
+                if (willUntap.Count <= most) foreach (var c in willUntap) c.Tapped = false;
+                else Write($"{orb!.ShownName}: only {most} of {seat.Whose} {willUntap.Count} tapped permanents untap: untap the ones you choose by hand.");
+                // "Untap all permanents (artifacts) you control during each other player's untap step".
+                foreach (var other in Seats.Where(s => s.Index != seat.Index))
+                    foreach (var o in other.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities).ToList())
+                        foreach (var said in Statics.Sentences(o))
+                            if (Regex.Match(said, @"^Untap all (permanents|artifacts|creatures|lands) you control during each other player's untap step$", RegexOptions.IgnoreCase) is { Success: true } sb)
+                            {
+                                string kind = sb.Groups[1].Value.TrimEnd('s');
+                                var up = other.Battlefield.Where(x => x.Tapped && (kind.Equals("permanent", StringComparison.OrdinalIgnoreCase) || Abilities.Fits(x, kind)) && !CardRules.DoesntUntap(x)).ToList();
+                                foreach (var x in up) x.Tapped = false;
+                                if (up.Count > 0) Write($"{o.ShownName}: {other.Name} untapped {up.Count} on {seat.Whose} untap step.");
+                            }
                 Phase = Phase.Upkeep;
                 Write(Seats.Count > 1 ? $"── Turn {Turn}: {seat.Whose} turn ──" : $"── Turn {Turn} ──");
                 Write($"{seat.Name} untapped.");
@@ -1075,7 +1681,17 @@ namespace BreakersOfE.Playtest
                 }
             }
             if (Phase == Phase.Upkeep) UpkeepCore(seat);
+            // The precombat main phase: a lore counter on each of this player's Sagas (the next chapter).
+            if (Phase == Phase.Main1)
+                foreach (var saga in seat.Battlefield.Where(o => o.MergedInto == 0 && !o.FaceDown && o.TypeNow.Contains("Saga", StringComparison.OrdinalIgnoreCase) && Reminders.FinalChapter(o) > 0).ToList())
+                {
+                    int lore = saga.Counters.GetValueOrDefault("Lore") + 1;
+                    saga.Counters["Lore"] = lore;
+                    Write($"{saga.ShownName}: lore counter {lore}.");
+                    SagaChapter(saga, lore);
+                }
             LastPassed.Add(Phase);
+            LastPassedBy.Add((Phase, ActiveSeat));
         }
 
         /// <summary>
@@ -1300,6 +1916,17 @@ namespace BreakersOfE.Playtest
                     seat.Life -= damage;
                     Write($"{name} dealt {damage} damage to {(seat.IsYou ? "you" : seat.Name)}: {seat.Life} life.");
                 }
+                // "Whenever a player taps a land for mana, ~ deals 1 damage to that player": for each land tapped.
+                if (option.Help.Length == 0 && live.Any(o => o.IsLandNow))
+                    foreach (var s2 in Seats)
+                        foreach (var o in s2.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                        {
+                            var barb = Regex.Match(o.ShownText ?? "", @"Whenever (a player|an opponent) taps a land for mana, (?:~|this \w+|" + Regex.Escape(o.ShownName) + @") deals (\d+) damage to that player", RegexOptions.IgnoreCase);
+                            if (!barb.Success || (barb.Groups[1].Value.Equals("an opponent", StringComparison.OrdinalIgnoreCase) && s2.Index == seat.Index)) continue;
+                            int hurt = int.Parse(barb.Groups[2].Value) * live.Count(l => l.IsLandNow);
+                            seat.Life -= hurt;
+                            Write($"{o.ShownName} dealt {hurt} damage to {(seat.IsYou ? "you" : seat.Name)} for tapping a land: {seat.Life} life.");
+                        }
                 if (option.Sacrifice)
                     foreach (var c in live) Move(c, Zone.Graveyard);
                 CheckDeaths();                                                   // the Skerry's last depletion counter: sacrificed
@@ -1485,17 +2112,60 @@ namespace BreakersOfE.Playtest
                                               Func<GameCard, (double X, double Y)>? spotFor = null,
                                               IReadOnlyList<(int Target, int Amount)>? spread = null, int target2 = 0, int part = 0)
         {
+            // The card doing it is the source of any damage it deals (protection, wither and infect go by it).
+            var before = _effectSource;
+            _effectSource = seat.Find(card.Id) ?? card;
+            try { return ActivateCore(seat, card, ability, target, x, tokenFor, paid, spotFor, spread, target2, part); }
+            finally { _effectSource = before; }
+        }
+
+        /// <summary>The source of the spell or ability resolving now (null: damage marked by hand, combat).</summary>
+        private GameCard? _effectSource;
+
+        private List<AbilityFollowUp> ActivateCore(Seat seat, GameCard card, Ability ability, int target, int x,
+                                                   Func<TokenSpec, (DeckCard Card, string Layout, double X, double Y)?>? tokenFor,
+                                                   IReadOnlyList<int>? paid,
+                                                   Func<GameCard, (double X, double Y)>? spotFor,
+                                                   IReadOnlyList<(int Target, int Amount)>? spread, int target2, int part)
+        {
             var left = new List<AbilityFollowUp>();
             bool costs = part != 2, effects = part != 1;                    // 1: costs only (onto the stack); 2: it resolves (costs paid)
             _kicked = Kicked;
             Kicked = false;                                                  // one spell's answer only
             var c = seat.Find(card.Id);
             if (c == null) return left;
+            // "Whenever ~ becomes the target of a spell or ability an opponent controls" (as it's aimed: onto the stack, or used at once).
+            if (costs && target > 0 && FindAny(target) is { } aimed && Reminders.Targeted(aimed, seat.Index, Phase) is { Count: > 0 } aimedAt)
+            {
+                // Ward: asked now (did they pay?); not paid, the spell or ability is countered.
+                var ward = Ask != null ? aimedAt.FirstOrDefault(r => Regex.IsMatch(r.Text, @"^Ward[ —]") && r.Card.Id == aimed.Id) : null;
+                if (ward != null) aimedAt.Remove(ward);
+                if (aimedAt.Count > 0) Remind(aimedAt);
+                if (ward != null && Regex.Match(ward.Text, @"^(Ward[^:]*): counter that spell or ability unless its controller (.+)\.$") is { Success: true } wc)
+                {
+                    string what = ability.Kind == AbilityKind.Spell ? "spell" : "ability";
+                    string does = wc.Groups[2].Value;                                    // "pays {2}", "pays 3 life", "sacrifices a creature"
+                    if (Ask!(aimed, $"{aimed.ShownName} has {wc.Groups[1].Value.ToLowerInvariant()}.\n\nDoes {seat.Name} pay it ({does})?\n\nNo: {c.ShownName}'s {what} is countered.") == false)
+                    {
+                        Write($"{aimed.ShownName}'s ward wasn't paid: {c.ShownName}'s {what} is countered.");
+                        if (ability.Kind == AbilityKind.Spell && seat.ZoneOf(c) == Zone.Stack) Move(c, Zone.Graveyard);
+                        return left;
+                    }
+                    // Life is paid by the table; mana, a sacrifice or a discard is the player's to do.
+                    if (Regex.Match(does, @"^pays (\w+) life$", RegexOptions.IgnoreCase) is { Success: true } life && Abilities.Number(life.Groups[1].Value) is int paidLife)
+                    {
+                        ChangeLife(seat, -paidLife);
+                        Write($"{aimed.ShownName}'s ward: {seat.Name} paid {paidLife} life.");
+                    }
+                    else Write($"{aimed.ShownName}'s ward: {seat.Name} {does} (do that by hand).");
+                }
+            }
             string name = c.ShownName;
             bool spell = ability.Kind == AbilityKind.Spell;
             // A spell with {X} in its mana cost: X is what was chosen as it was cast, for every X in its text.
             if (spell && x == 0 && c.ChosenX > 0 && ManaPayment.HasX(c, c.BackUp)) x = c.ChosenX;
             _selfPower = c.PowerNow ?? 0;
+            _damageSource = c;
             _sacPower = _sacToughness = 0;
             _sacCard = null;
             _chosenCard = null;
@@ -1780,10 +2450,44 @@ namespace BreakersOfE.Playtest
         /// <summary>Two or more legendary permanents with the same name under one player: they keep one, the rest go to the graveyard.</summary>
         public List<List<GameCard>> LegendClashes() =>
             Seats.SelectMany(s => s.Battlefield.Where(o => o.MergedInto == 0 && !o.FaceDown && !o.NotLegendary &&
-                                                          o.TypeNow.Contains("Legendary", StringComparison.OrdinalIgnoreCase))
+                                                          (o.TypeNow.Contains("Legendary", StringComparison.OrdinalIgnoreCase) ||
+                                                           !o.IsLandNow && AllLegendary()))
                                                .GroupBy(o => o.ShownName, StringComparer.OrdinalIgnoreCase)
                                                .Where(g => g.Count() > 1).Select(g => g.ToList()))
                  .ToList();
+
+        /// <summary>
+        /// Creatures that must attack and could but aren't picked: "~ attacks each combat if able", "Other Goblin creatures you
+        /// control attack each combat if able". Empty: the attack stands.
+        /// </summary>
+        public List<string> MustAttackLeftOut(Seat seat, IReadOnlyCollection<int> picked)
+        {
+            var list = new List<string>();
+            foreach (var c in seat.Battlefield.Where(c => c.IsCreatureNow && c.MergedInto == 0 && !picked.Contains(c.Id) && CantAttackWhy(c) == null))
+            {
+                bool own = !c.LostAbilities && Statics.Sentences(c).Any(l => Regex.IsMatch(Abilities.Tilde(l, c.FaceName(c.BackUp ? 1 : 0)), @"^(?:~|This creature) attacks each (?:combat|turn) if able$", RegexOptions.IgnoreCase));
+                var lord = seat.Battlefield.FirstOrDefault(o => o.Id != c.Id && !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities &&
+                               Statics.Sentences(o).Any(l => Regex.Match(l, @"^Other (\w+) creatures you control attack each combat if able$", RegexOptions.IgnoreCase) is { Success: true } m && Abilities.Fits(c, m.Groups[1].Value)));
+                if (own) list.Add($"{c.ShownName} attacks each combat if able.");
+                else if (lord != null) list.Add($"{lord.ShownName}: {c.ShownName} attacks each combat if able.");
+            }
+            return list;
+        }
+
+        /// <summary>A player another player's spell or ability can't target: "You have hexproof", "You have shroud". Null: they can be.</summary>
+        public string? PlayerUntargetableWhy(Seat target, int bySeat)
+        {
+            foreach (var o in target.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                foreach (var l in Statics.Sentences(o))
+                {
+                    if (Regex.IsMatch(l, @"^You have shroud$", RegexOptions.IgnoreCase)) return $"{o.ShownName}: {target.Name} {target.Has} shroud.";
+                    if (bySeat != target.Index && Regex.IsMatch(l, @"^You have hexproof$", RegexOptions.IgnoreCase)) return $"{o.ShownName}: {target.Name} {target.Has} hexproof.";
+                }
+            return null;
+        }
+
+        /// <summary>"All nonland permanents are legendary" is on the battlefield.</summary>
+        private bool AllLegendary() => AnySays(@"^All nonland permanents are legendary$") != null;
 
         /// <summary>The legend rule: keep this one; the others of its name under that player go to the graveyard (a token is gone).</summary>
         public void KeepLegend(GameCard keep)
@@ -1840,6 +2544,63 @@ namespace BreakersOfE.Playtest
 
         /// <summary>Exiled cards this player may play this turn.</summary>
         public List<GameCard> PlayableFromExile(Seat seat) => seat.Exile.Where(o => o.PlayableTurn == Turn && Turn > 0).ToList();
+
+        /// <summary>
+        /// A card exiled with one of their permanents that says "You may play lands and cast spells from among cards exiled with this
+        /// creature" / "You may play cards exiled with this Class", or anyone's ("During each player's turn, that player may play a land
+        /// or cast a spell from among cards exiled with this enchantment") on their turn.
+        /// </summary>
+        /// <summary>
+        /// Cards a permanent just exiled from the top of a library, when its text speaks of "cards exiled with this" (one that lets
+        /// them be played): remembered as exiled with it, so they can be played from exile (<see cref="PlayableWith"/>).
+        /// </summary>
+        private void MarkExiledWith(GameCard source, List<GameCard> moved)
+        {
+            if (Seats[source.Seat].Find(source.Id) is not { } src || Seats[src.Seat].ZoneOf(src) != Zone.Battlefield) return;
+            if (!Statics.Sentences(src).Any(l => Regex.IsMatch(l, @"\bcards exiled with (?:~|this \w+)\b", RegexOptions.IgnoreCase))) return;
+            foreach (var m in moved)
+                if (FindAny(m.Id) is { } gone && Seats[gone.Seat].ZoneOf(gone) == Zone.Exile) gone.ExiledWith = src.Id;
+        }
+
+        private bool PlayableWith(Seat seat, GameCard exiled)
+        {
+            if (exiled.ExiledWith == 0 || Turn <= 0 || FindAny(exiled.ExiledWith) is not { } holder || Seats[holder.Seat].ZoneOf(holder) != Zone.Battlefield || holder.LostAbilities) return false;
+            foreach (var l in Statics.Sentences(holder))
+            {
+                if (holder.Seat == seat.Index && Regex.IsMatch(l, @"^You may (?:play lands and cast spells from among|play|cast spells from among) cards exiled with (?:~|this \w+)", RegexOptions.IgnoreCase)) return true;
+                if (ActiveSeat == seat.Index && Regex.IsMatch(l, @"^During each player's turn, that player may play a land or cast a spell from among cards exiled with (?:~|this \w+)", RegexOptions.IgnoreCase)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// The top card of the library when a permanent of theirs lets them play it: "You may play lands from the top of your library",
+        /// "You may cast creature spells from the top of your library", "You may cast artifact spells and colorless spells from the top …",
+        /// "You may play lands and cast spells from the top …". Empty when none does or the top card isn't one of those.
+        /// </summary>
+        public List<GameCard> PlayableFromTop(Seat seat)
+        {
+            var top = seat.Library.FirstOrDefault();
+            if (top == null) return new List<GameCard>();
+            bool land = top.FaceType(0).Contains("Land", StringComparison.OrdinalIgnoreCase);
+            foreach (var o in seat.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                foreach (var line in Statics.Sentences(o))
+                {
+                    var m = Regex.Match(line, @"^You may (?:play (?<lands>[\w ]*?)lands(?: and cast (?<spells>[\w ,]*?)spells)?|cast (?<only>[\w ,]*?)spells) from the top of your library$", RegexOptions.IgnoreCase);
+                    if (!m.Success) continue;
+                    if (land && m.Groups["lands"].Success && (m.Groups["lands"].Value.Trim().Length == 0 || Abilities.Fits(top, Abilities.FilterFor(m.Groups["lands"].Value.Trim() + " land"))))
+                        return new List<GameCard> { top };
+                    string sp = m.Groups["spells"].Success ? m.Groups["spells"].Value : m.Groups["only"].Success ? m.Groups["only"].Value : "";
+                    if (!land && (m.Groups["spells"].Success || m.Groups["only"].Success))
+                    {
+                        sp = Regex.Replace(sp.Trim(), @"\s*spells\s*", " ").Trim();
+                        bool colorless = Regex.IsMatch(sp, @"\bcolorless\b", RegexOptions.IgnoreCase) && Statics.Colors(top).Count == 0;
+                        if (sp.Length == 0 || colorless || Abilities.Fits(top, Abilities.FilterFor(Regex.Replace(sp, @"\bcolorless\b(?: or | and )?", "", RegexOptions.IgnoreCase).Trim() is { Length: > 0 } f ? f : "card")) && !Regex.IsMatch(sp, @"^colorless$", RegexOptions.IgnoreCase))
+                            return new List<GameCard> { top };
+                    }
+                }
+            return new List<GameCard>();
+        }
 
         /// <summary>The permanents with counters and the players with counters (poison, energy, experience) proliferate can pick now.</summary>
         public (List<GameCard> Permanents, List<Seat> Players) ProliferateChoices() =>
@@ -2037,7 +2798,7 @@ namespace BreakersOfE.Playtest
                         if (times == 0) { Write($"No {e.Per}s: {e.Text.Replace("~", name)} doesn't happen."); continue; }
                         n *= times;
                     }
-                    else if (Stars.Phrase(e.Per, seat, Seats) is int times)
+                    else if ((AttackingCount(e.Per, c, seat) ?? Stars.Phrase(e.Per, seat, Seats)) is int times)
                     {
                         n *= times;
                         if (e.Kind == EffectKind.Pump) e = e with { P = e.P * times, T = e.T * times };   // "+1/+1 … for each basic land type"
@@ -2054,6 +2815,10 @@ namespace BreakersOfE.Playtest
                                            : e.On == EffectOn.EachYours ? seat.Battlefield.Where(o => o.IsCreatureNow && o.MergedInto == 0).ToList()
                                            : e.On == EffectOn.EachCreature ? Seats.SelectMany(s => s.Battlefield.Where(o => o.IsCreatureNow && o.MergedInto == 0)).ToList()
                                            : on != null && Seats[on.Seat].ZoneOf(on) == Zone.Battlefield ? new[] { on } : Array.Empty<GameCard>();
+                // "If a source you control would deal damage …, it deals double that damage instead" (Angrath's Marauders): on all the
+                // damage this card deals (an opponent, each opponent, a creature, you). DamageTo counts it itself (one player picked,
+                // a divided amount), and damage another card deals ("its power", "each creature deals damage to itself") isn't this card's.
+                if (e.Kind == EffectKind.Damage && n > 0 && DoublesHere(e, target)) n = WithDamageEffects(seat, n);
                 switch (e.Kind)
                 {
                     case EffectKind.Draw when e.What.StartsWith("sacrificed"):
@@ -2287,6 +3052,17 @@ namespace BreakersOfE.Playtest
                             foreach (var o in ps.Battlefield.Where(o => o.IsCreatureNow && o.MergedInto == 0).ToList()) AddCounters(o, e.What[..^7], n);
                         break;
                     }
+                    case EffectKind.Counters when e.What.Contains("|type:"):
+                    {
+                        // "on each Vampire you control" (Edgar), "each other Elf you control", "each attacking creature you control" (Drana).
+                        var tParts = e.What.Split('|');
+                        string tType = tParts.First(x => x.StartsWith("type:"))[5..];
+                        bool tOther = tParts.Contains("other"), tAttacking = tParts.Contains("attacking");
+                        foreach (var o in each.Where(o => (tType.Length == 0 || Abilities.Fits(o, Abilities.FilterFor(tType))) &&
+                                                          (!tOther || o.Id != c.Id) && (!tAttacking || o.Attacking)).ToList())
+                            AddCounters(o, tParts[0], n);
+                        break;
+                    }
                     case EffectKind.Counters when e.What.Contains("|with:"):
                     {
                         // "Put a +1/+1 counter on each creature you control with a +1/+1 counter on it" (Dueling Coach).
@@ -2365,6 +3141,7 @@ namespace BreakersOfE.Playtest
                             if (e.What.StartsWith("|with:") && !Keywords.For(o, Seats[o.Seat], Seats, ActiveSeat).Contains(e.What[6..], StringComparer.OrdinalIgnoreCase)) continue;   // "Creatures you control with flying"
                             Pump(o, e.P, e.T);
                             if (!e.What.StartsWith('|')) foreach (var k in Keywords.ListOf(e.What)) if (!o.TempKeywords.Contains(k)) o.TempKeywords.Add(k);
+                            AddRawGains(o, e.Text);
                         }
                         break;
                     }
@@ -2382,6 +3159,7 @@ namespace BreakersOfE.Playtest
                                 if (kwParts[1] == "-flying" && flies || kwParts[1] == "flying" && !flies) continue;
                             }
                             foreach (var k in kwParts[0].Split(", ")) if (!o.TempKeywords.Contains(k)) o.TempKeywords.Add(k);
+                            AddRawGains(o, e.Text);
                             if (kwParts.Contains("you") && o == each.FirstOrDefault()) Write($"{seat.Name} also gains {kwParts[0].ToLowerInvariant()} until end of turn (yours to keep in mind).");
                             Write(kwParts[0].StartsWith('-') ? $"{o.ShownName} loses {kwParts[0].Replace("-", "").ToLowerInvariant()} until end of turn."
                                                              : $"{o.ShownName} gains {kwParts[0].ToLowerInvariant()} until end of turn.");
@@ -2423,6 +3201,12 @@ namespace BreakersOfE.Playtest
                         {
                             var made = CreateToken(seat, t.Card, t.X, t.Y, t.Layout, Math.Max(1, n), spotFor: spotFor);
                             lastMade = seat.Battlefield.Where(o => o.IsToken && o.Card == t.Card).TakeLast(Math.Max(1, n)).ToList();
+                            // "… token with haste": a keyword the token's picture doesn't print is given to it (for as long as it's there).
+                            var missing = Keywords.ListOf(e.Token!.With).Where(k => !Regex.IsMatch(t.Card.OracleText ?? "", $@"\b{Regex.Escape(k)}\b", RegexOptions.IgnoreCase)).ToList();
+                            if (missing.Count > 0)
+                                foreach (var o in seat.Battlefield.Where(o => o.IsToken && o.Card == t.Card))        // doubled ones too
+                                    foreach (var k in missing.Where(k => !o.Gained.Split('\n').Contains(k)))
+                                        o.Gained = o.Gained.Length > 0 ? o.Gained + "\n" + k : k;
                             if (e.Token!.Tapped)
                                 foreach (var o in seat.Battlefield.Where(o => o.IsToken && o.Card == t.Card && !o.Tapped).TakeLast(Math.Max(1, n))) o.Tapped = true;
                         }
@@ -2812,8 +3596,20 @@ namespace BreakersOfE.Playtest
                     case EffectKind.Untap: foreach (var g in each.GroupBy(o => o.Seat).ToList()) SetTapped(Seats[g.Key], g, false); break;
                     case EffectKind.ToHand: foreach (var o in each.ToList()) Move(o, Zone.Hand); break;
                     case EffectKind.Sacrifice:
-                    case EffectKind.Destroy: foreach (var o in each.ToList()) Move(o, Zone.Graveyard); break;
-                    case EffectKind.Exile: foreach (var o in each.ToList()) Move(o, Zone.Exile); break;
+                    case EffectKind.Destroy: foreach (var o in each.ToList()) if (!Indestructible(o)) Move(o, Zone.Graveyard); break;
+                    case EffectKind.Exile:
+                        foreach (var o in each.ToList())
+                        {
+                            Move(o, Zone.Exile);
+                            // it comes back when the source leaves.
+                            if (!c.IsInstantOrSorceryNow && ReturnsWhenLeaves(c) && seat.Find(c.Id) is { } src && seat.ZoneOf(src) == Zone.Battlefield &&
+                                Seats[o.Seat].Find(o.Id) is { } gone && Seats[o.Seat].ZoneOf(gone) == Zone.Exile)
+                            {
+                                gone.ExiledWith = c.Id;
+                                Write($"{gone.ShownName} is exiled until {c.ShownName} leaves the battlefield.");
+                            }
+                        }
+                        break;
                     case EffectKind.Transform: if (on != null) TurnOver(on); break;
                     case EffectKind.Attach: if (on != null && seat.Find(c.Id) is { } eq) Attach(eq, on); break;
                     case EffectKind.Shuffle: Shuffle(seat); break;
@@ -2844,6 +3640,7 @@ namespace BreakersOfE.Playtest
                                        .SelectMany(s => s.Battlefield.Where(o => o.MergedInto == 0 && Abilities.Fits(o, filter) && Sized(o))).ToList();
                         var to = e.Kind == EffectKind.DestroyAll ? Zone.Graveyard : e.Kind == EffectKind.ExileAll ? Zone.Exile
                                : allParts.Contains("bottom") ? Zone.Library : Zone.Hand;
+                        if (e.Kind == EffectKind.DestroyAll) hit = hit.Where(o => !Indestructible(o)).ToList();     // "Other permanents you control have indestructible"
                         foreach (var o in hit) if (Seats[o.Seat].Find(o.Id) is { } live && Seats[o.Seat].ZoneOf(live) == Zone.Battlefield) Move(live, to, to == Zone.Library ? Place.Bottom : Place.Top);
                         lastDestroyed = hit.Count;
                         Write($"{e.Text.Replace("~", name)}: {hit.Count} {(hit.Count == 1 ? "permanent" : "permanents")}.");
@@ -2860,16 +3657,27 @@ namespace BreakersOfE.Playtest
                     {
                         // "Exile the top X cards of target opponent's library": the player across the table (you, at a table of one).
                         var whose = PlayerFor(seat, target);
+                        var tops = whose.Library.Take(Math.Max(0, n)).ToList();
                         MoveTop(whose, n, Zone.Exile);
+                        MarkExiledWith(c, tops);
                         break;
                     }
                     case EffectKind.ExileTop when e.What == "each":
-                        foreach (var es in Seats.ToList()) MoveTop(es, Math.Max(1, n), Zone.Exile);
+                        foreach (var es in Seats.ToList())
+                        {
+                            var tops = es.Library.Take(Math.Max(1, n)).ToList();
+                            MoveTop(es, Math.Max(1, n), Zone.Exile);
+                            MarkExiledWith(c, tops);
+                        }
                         break;
                     case EffectKind.ExileTop:
+                    {
                         _lastExiled = seat.Library.Take(Math.Max(0, n)).Select(o => o.Id).ToList();
+                        var tops = seat.Library.Take(Math.Max(0, n)).ToList();
                         MoveTop(seat, n, Zone.Exile);
+                        MarkExiledWith(c, tops);
                         break;
+                    }
                     case EffectKind.Explore:
                         if ((e.On == EffectOn.Target ? on : seat.Find(c.Id)) is { } explorer && Seats[explorer.Seat].ZoneOf(explorer) == Zone.Battlefield)
                         {
@@ -3154,9 +3962,16 @@ namespace BreakersOfE.Playtest
                             {
                                 var spot = spotFor?.Invoke(back) ?? (0.3, 0.1);
                                 Move(back, Zone.Battlefield, Place.Top, spot.X, spot.Y);
-                                var rsParts = e.What.Split('|');
+                                string rsWhat = e.What;
+                                int attachId = -1;
+                                if (rsWhat.IndexOf('@') is int at && at > 0) { int.TryParse(rsWhat[(at + 1)..], out attachId); rsWhat = rsWhat[..at]; }
+                                var rsParts = rsWhat.Split('|');
                                 if (rsParts[0].EndsWith("tapped")) back.Tapped = true;
                                 if (rsParts.Length > 1) AddCounters(back, rsParts[1], 1);           // "with a finality counter on it"
+                                // "… then attach it to that creature": if that creature is still there.
+                                if (attachId >= 0 && FindAny(attachId) is { } host && Seats[host.Seat].ZoneOf(host) == Zone.Battlefield &&
+                                    seat.Find(back.Id) is { } onField && seat.ZoneOf(onField) == Zone.Battlefield)
+                                    Attach(onField, host);
                             }
                         }
                         break;
@@ -3175,6 +3990,13 @@ namespace BreakersOfE.Playtest
                         foreach (var id in _lastExiled) if (FindAny(id) is { } pl && Seats[pl.Seat].ZoneOf(pl) == Zone.Exile) MakePlayable(pl);
                         if (_lastExiled.Count == 0 && !Regex.IsMatch(ability.Text, @"Choose one", RegexOptions.IgnoreCase)) Write($"Note: {e.Text.Replace("~", name)}.");
                         break;
+                    case EffectKind.Note when Regex.Match(e.Text, @"^You may play (an|one|two|three) additional lands? (?:this turn|on this turn)$", RegexOptions.IgnoreCase) is { Success: true } extraLand:
+                    {
+                        int more = extraLand.Groups[1].Value.ToLowerInvariant() switch { "two" => 2, "three" => 3, _ => 1 };
+                        seat.ExtraLandsThisTurn += more;
+                        Write($"{name}: {seat.Name} may play {(more == 1 ? "an" : more.ToString())} additional land{(more == 1 ? "" : "s")} this turn ({LandPlaysAllowedText(seat)}).");
+                        break;
+                    }
                     case EffectKind.Note: Write($"Note: {e.Text.Replace("~", name)}."); break;
                     case EffectKind.Opponents: Write($"For the other players: {e.Text.Replace("~", name)}."); break;
                     case EffectKind.FromGraveyard:
@@ -3545,12 +4367,35 @@ namespace BreakersOfE.Playtest
         }
 
         // ── Counterspells ────────────────────────────────────────────────
+        /// <summary>
+        /// Why a spell on the stack can't be countered: "This spell can't be countered", "Creature spells you control can't be countered"
+        /// "Green spells you control can't be countered". Null: it can be.
+        /// </summary>
+        public string? UncounterableWhy(GameCard spell)
+        {
+            if (Regex.IsMatch(spell.ShownText ?? "", @"(?:This spell|~) can't be countered", RegexOptions.IgnoreCase) ||
+                Regex.IsMatch(spell.ShownText ?? "", $@"{Regex.Escape(spell.FaceName(0))} can't be countered", RegexOptions.IgnoreCase))
+                return $"{spell.ShownName} can't be countered.";
+            var seat = Seats[spell.Seat];
+            foreach (var o in seat.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                foreach (var l in Statics.Sentences(o))
+                {
+                    var m = Regex.Match(l, @"^(.*?)spells you control can't be countered$", RegexOptions.IgnoreCase);
+                    if (!m.Success) continue;
+                    string kind = m.Groups[1].Value.Trim();
+                    if (kind.Length == 0 || kind.Split(new[] { " and ", " or ", ", " }, StringSplitOptions.RemoveEmptyEntries).Any(k => Abilities.Fits(spell, k.Trim())))
+                        return $"{o.ShownName}: {spell.ShownName} can't be countered.";
+                }
+            return null;
+        }
+
         /// <summary>Counter a spell on the stack (one move): to its owner's graveyard, or <paramref name="where"/> "exile", "top" (of its library), "hand".</summary>
         public void CounterSpell(GameCard spell, string where = "")
         {
             var s = Seats[spell.Seat];
             var c = s.Find(spell.Id);
             if (c == null || s.ZoneOf(c) != Zone.Stack) return;
+            if (UncounterableWhy(c) is { } no) { Write(no); Changed?.Invoke(); return; }
             Remember($"Counter {c.ShownName}");
             _batch++;
             try
@@ -3604,6 +4449,11 @@ namespace BreakersOfE.Playtest
         {
             if (seat.ZoneOf(c) != Zone.Battlefield) return null;
             if (c.LostAbilities) return $"{c.ShownName} lost all its abilities this turn.";
+            // "Activated abilities of sources with the chosen name can't be activated[ unless they're mana abilities]."
+            if (Seats.SelectMany(s => s.Battlefield).FirstOrDefault(o => o.ChosenName.Length > 0 && !o.LostAbilities &&
+                    (o.ChosenName.Equals(c.FaceName(c.BackUp ? 1 : 0), StringComparison.OrdinalIgnoreCase) || o.ChosenName.Equals(c.FaceName(0), StringComparison.OrdinalIgnoreCase))) is { } needle &&
+                Statics.Sentences(needle).Any(l => Regex.IsMatch(l, @"^Activated abilities of sources with the chosen name can't be activated", RegexOptions.IgnoreCase)))
+                return $"{needle.ShownName} named {needle.ChosenName}: its activated abilities can't be activated.";
             if (a.Tap && c.Tapped) return "It's tapped.";
             if (a.Untap && !c.Tapped) return "It's untapped: {Q} needs it tapped.";
             if ((a.Tap || a.Untap) && Keywords.IsSick(c, Turn, Keywords.For(c, seat, Seats, ActiveSeat)))
@@ -3757,11 +4607,218 @@ namespace BreakersOfE.Playtest
         /// <summary>Log and show combat's reminders (off: neither).</summary>
         public bool ShowReminders { get; set; } = true;
 
+        /// <summary>
+        /// "Gains protection from red until end of turn", "gains hexproof from black": the quality kept with the keyword (as
+        /// "protection from red" among its until-end-of-turn keywords), so the table can tell what it's protected from.
+        /// </summary>
+        private static void AddRawGains(GameCard o, string text)
+        {
+            foreach (Match m in Regex.Matches(text ?? "", @"\b((?:protection|hexproof) from (?:[\w-]+(?: and from [\w-]+)*|the color of your choice|the chosen color))", RegexOptions.IgnoreCase))
+            {
+                string phrase = m.Groups[1].Value.ToLowerInvariant();
+                if (phrase.Contains("of your choice") || phrase.Contains("chosen color")) continue;       // asked for elsewhere
+                if (!o.TempKeywords.Contains(phrase)) o.TempKeywords.Add(phrase);
+            }
+        }
+
+        /// <summary>
+        /// The other evasion rules for a block: fear, intimidate, shadow (both ways), skulk, protection from the blocker, the other
+        /// landwalks ("nonbasic landwalk", "legendary landwalk", "snow swampwalk", "desertwalk"), "can block only creatures with flying",
+        /// "can't be blocked by red creatures / Walls", "can't be blocked except by creatures with flying". Why not, or null.
+        /// </summary>
+        private string? CombatEvasionWhy(GameCard b, GameCard attacker, List<string> kw, List<string> akw)
+        {
+            var bColors = Statics.Colors(b);
+            bool bArtifact = b.TypeNow.Contains("Artifact", StringComparison.OrdinalIgnoreCase);
+            if (akw.Contains("Fear") && !bArtifact && !bColors.Contains('B'))
+                return $"{attacker.ShownName} has fear: only an artifact creature or a black creature can block it.";
+            if (akw.Contains("Intimidate") && !bArtifact && !Statics.Colors(attacker).Overlaps(bColors))
+                return $"{attacker.ShownName} has intimidate: only an artifact creature or a creature that shares a color with it can block it.";
+            if (akw.Contains("Shadow") && !kw.Contains("Shadow")) return $"{attacker.ShownName} has shadow: only a creature with shadow can block it.";
+            if (kw.Contains("Shadow") && !akw.Contains("Shadow")) return $"{b.ShownName} has shadow: it can block only creatures with shadow.";
+            if (akw.Contains("Skulk") && (b.PowerNow ?? 0) > (attacker.PowerNow ?? 0))
+                return $"{attacker.ShownName} has skulk: a creature with greater power ({b.ShownName}, {b.PowerNow}) can't block it.";
+            if (Keywords.ProtectedFrom(attacker, b, Seats, ActiveSeat) is { } pq)
+                return $"{attacker.ShownName} has protection from {pq}: {b.ShownName} can't block it.";
+            if (!attacker.LostAbilities)
+                foreach (var piece in Keywords.PrintedRawAll(attacker.ShownText))
+                {
+                    var w = Regex.Match(piece, @"^(nonbasic |legendary |snow |artifact )?(\w*?)walk$", RegexOptions.IgnoreCase);
+                    if (!w.Success) continue;
+                    string kind = w.Groups[1].Value.Trim().ToLowerInvariant(), sub = w.Groups[2].Value;
+                    if (kind.Length == 0 && sub is "forest" or "island" or "swamp" or "mountain" or "plains") continue;   // the basic ones: above
+                    bool Fits(GameCard o)
+                    {
+                        if (!o.IsLandNow) return false;
+                        string t = o.TypeNow;
+                        if (kind == "nonbasic" && t.Contains("Basic", StringComparison.OrdinalIgnoreCase)) return false;
+                        if (kind == "legendary" && !t.Contains("Legendary", StringComparison.OrdinalIgnoreCase)) return false;
+                        if (kind == "snow" && !t.Contains("Snow", StringComparison.OrdinalIgnoreCase)) return false;
+                        if (kind == "artifact" && !t.Contains("Artifact", StringComparison.OrdinalIgnoreCase)) return false;
+                        return sub.Length == 0 || sub.Equals("land", StringComparison.OrdinalIgnoreCase) || Abilities.Fits(o, char.ToUpperInvariant(sub[0]) + sub[1..]);
+                    }
+                    if (Seats[b.Seat].Battlefield.Any(o => o.MergedInto == 0 && Fits(o)))
+                        return $"{attacker.ShownName} has {piece.ToLowerInvariant()}: you control such a land, so it can't be blocked.";
+                }
+            // The blocker's own: "~ can block only creatures with flying".
+            if (!b.LostAbilities && Statics.Sentences(b).Any(l => Regex.IsMatch(Abilities.Tilde(l, b.FaceName(b.BackUp ? 1 : 0)), @"^(?:~|This creature) can block only creatures with flying$", RegexOptions.IgnoreCase)) && !akw.Contains("Flying"))
+                return $"{b.ShownName} can block only creatures with flying.";
+            // The attacker's own: "~ can't be blocked by red creatures / Walls / creatures with flying"; "… except by …".
+            if (!attacker.LostAbilities)
+                foreach (var l in Statics.Sentences(attacker))
+                {
+                    string t = Abilities.Tilde(l, attacker.FaceName(attacker.BackUp ? 1 : 0));
+                    var by = Regex.Match(t, @"^(?:~|This creature) can't be blocked by (.+)$", RegexOptions.IgnoreCase);
+                    if (by.Success && !Regex.IsMatch(by.Groups[1].Value, @"\bmore than\b", RegexOptions.IgnoreCase) && Statics.ReadWho(by.Groups[1].Value) is { } who && Statics.Fits(who, b, b.Seat, attacker, attacker.Seat, Seats))
+                        return $"{attacker.ShownName} can't be blocked by {by.Groups[1].Value}.";
+                    var except = Regex.Match(t, @"^(?:~|This creature) can't be blocked except by (.+)$", RegexOptions.IgnoreCase);
+                    if (except.Success && !Regex.IsMatch(except.Groups[1].Value, @"\b(two|three) or more\b", RegexOptions.IgnoreCase) &&
+                        Statics.ReadWho(except.Groups[1].Value) is { } only && !Statics.Fits(only, b, b.Seat, attacker, attacker.Seat, Seats))
+                        return $"{attacker.ShownName} can't be blocked except by {except.Groups[1].Value}.";
+                }
+            return null;
+        }
+
+        /// <summary>
+        /// Can't <paramref name="att"/> (an Aura, an Equipment) be attached to <paramref name="host"/>? Protection from it ("protection from
+        /// white" and a white Aura, "protection from artifacts" and an Equipment). Why not, or null.
+        /// </summary>
+        public string? AttachBlockedWhy(GameCard att, GameCard host)
+        {
+            bool aura = att.IsAura || att.FaceType(0).Contains("Aura", StringComparison.OrdinalIgnoreCase);
+            bool equip = att.FaceType(0).Contains("Equipment", StringComparison.OrdinalIgnoreCase) || att.FaceType(0).Contains("Fortification", StringComparison.OrdinalIgnoreCase);
+            if (!aura && !equip) return null;
+            return Keywords.ProtectedFrom(host, att, Seats, ActiveSeat) is { } q
+                ? $"{host.ShownName} has protection from {q}: it can't be {(aura ? "enchanted" : "equipped")} by {att.ShownName}"
+                : null;
+        }
+
+        /// <summary>
+        /// The rules' check for attachments: an Aura on a permanent with protection from it goes to the graveyard; an Equipment
+        /// it has protection from comes off (and stays on the battlefield).
+        /// </summary>
+        private void DropProtectedAttachments()
+        {
+            foreach (var s in Seats.ToList())
+                foreach (var o in s.Battlefield.Where(o => o.AttachedTo != 0 && o.MergedInto == 0).ToList())
+                {
+                    if (FindAny(o.AttachedTo) is not { } host || Seats[host.Seat].ZoneOf(host) != Zone.Battlefield) continue;
+                    if (AttachBlockedWhy(o, host) is not { } why) continue;
+                    if (o.IsAura || o.FaceType(0).Contains("Aura", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Write($"{why}: {o.ShownName} goes to the graveyard.");
+                        Move(o, Zone.Graveyard);
+                    }
+                    else
+                    {
+                        o.AttachedTo = 0;
+                        Write($"{why}: {o.ShownName} comes off (it stays on the battlefield).");
+                    }
+                }
+        }
+
+        /// <summary>
+        /// How many lands <paramref name="seat"/> may play this turn: one, plus "You may play an additional land on each of your turns"
+        /// (two additional …), "Each player may play an additional land on each of their turns", and the extra plays a spell gave this
+        /// turn. int.MaxValue: "You may play any number of lands on each of your turns".
+        /// </summary>
+        public int LandPlaysAllowed(Seat seat)
+        {
+            int n = 1 + seat.ExtraLandsThisTurn;
+            foreach (var s in Seats)
+                foreach (var o in s.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                    foreach (var l in Statics.Sentences(o))
+                    {
+                        if (s.Index == seat.Index && Regex.IsMatch(l, @"^You may play any number of lands on each of your turns$", RegexOptions.IgnoreCase)) return int.MaxValue;
+                        var m = Regex.Match(l, @"^(You|Each player) may play (an|one|two|three) additional lands? on each of (?:your|their) turns$", RegexOptions.IgnoreCase);
+                        if (!m.Success || m.Groups[1].Value.Equals("You", StringComparison.OrdinalIgnoreCase) && s.Index != seat.Index) continue;
+                        n += m.Groups[2].Value.ToLowerInvariant() switch { "two" => 2, "three" => 3, _ => 1 };
+                    }
+            return n;
+        }
+
+        private string LandPlaysAllowedText(Seat seat) =>
+            LandPlaysAllowed(seat) is var n && n == int.MaxValue ? "any number this turn" : $"{seat.LandsPlayedThisTurn} of {n} played";
+
+        /// <summary>Playing one more land would go over what <paramref name="seat"/> may play this turn: why (for the table to ask), else null.</summary>
+        public string? LandPlayOverWhy(Seat seat)
+        {
+            int allowed = LandPlaysAllowed(seat);
+            if (allowed == int.MaxValue || seat.LandsPlayedThisTurn < allowed) return null;
+            return $"{seat.Name} {(seat.IsYou ? "have" : "has")} played {seat.LandsPlayedThisTurn} land{(seat.LandsPlayedThisTurn == 1 ? "" : "s")} this turn and may play {allowed}";
+        }
+
+        /// <summary>A land was played (from the hand, or from wherever something lets it be played): counted for the turn.</summary>
+        public void CountLandPlay(Seat seat)
+        {
+            seat.LandsPlayedThisTurn++;
+            if (LandPlaysAllowed(seat) > 1) Write($"Land plays: {LandPlaysAllowedText(seat)}.");
+        }
+
+        /// <summary>Once-each-turn triggers that went off: "turn|card id|line".</summary>
+        private readonly HashSet<string> _onceEachTurn = new();
+
         private void Remind(List<Reminder> list)
         {
             if (!ShowReminders || list.Count == 0) return;
+            // "This ability triggers only once each turn": the first time this turn only.
+            list = list.Where(r => !Regex.IsMatch(r.Text, @"\bThis ability triggers only once each turn\b", RegexOptions.IgnoreCase) ||
+                                   _onceEachTurn.Add($"{Turn}|{r.Card.Id}|{Regex.Replace(r.Text, @"\s*\([^)]*\)$", "")}")).ToList();
+            if (list.Count == 0) return;
+            list = WithExtraTriggers(list);
             foreach (var r in list) Write($"Reminder: {r.Card.ShownName}: {r.Text}");
             Reminded?.Invoke(list);
+        }
+
+        /// <summary>
+        /// "If a triggered ability of a legendary creature you control triggers, that ability triggers an additional time" (and "of a creature you
+        /// control with power 2 or less"): those reminders come twice. Only triggers ("When", "Whenever", "At"), not other reminders.
+        /// </summary>
+        private List<Reminder> WithExtraTriggers(List<Reminder> list)
+        {
+            var result = new List<Reminder>();
+            foreach (var r in list)
+            {
+                result.Add(r);
+                if (!Regex.IsMatch(r.Text, @"^(?:[\w' ]+ — )?(?:When|Whenever|At)\b", RegexOptions.IgnoreCase) || r.Card.Seat < 0 || r.Card.Seat >= Seats.Count) continue;
+                var owner = Seats[r.Card.Seat];
+                foreach (var o in owner.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                    foreach (var line in Statics.Sentences(o))
+                    {
+                        var m = Regex.Match(line, @"^If a triggered ability of (?:an? )?(.+?) triggers, that ability triggers an additional time$", RegexOptions.IgnoreCase);
+                        if (!m.Success || Statics.ReadWho(Regex.Replace(m.Groups[1].Value, @"^(\w+(?: \w+)?) you control(.*)$", "$1s you control$2", RegexOptions.IgnoreCase)) is not { } who) continue;
+                        if (!Statics.Fits(who, r.Card, r.Card.Seat, o, owner.Index, Seats)) continue;
+                        result.Add(r with { Text = r.Text + $" (again: {o.ShownName})" });
+                    }
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Tokens to make after the table's replacement effects: "If one or more tokens would be created under your control, twice that many …
+        /// are created instead", "three times that many" (creature tokens only when it says so), and "If you would create one or more Treasure
+        /// tokens, instead create those tokens plus an additional Treasure token".
+        /// </summary>
+        private int TokensAfterEffects(Seat seat, DeckCard token, int count)
+        {
+            string type = token.TypeLine ?? "";
+            foreach (var o in seat.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                foreach (var line in Statics.Sentences(o))
+                {
+                    var m = Regex.Match(line, @"^If (?:one or more|an effect would create one or more) (creature )?tokens would be created under your control, (twice|three times) that many (?:of those )?tokens are created instead$", RegexOptions.IgnoreCase);
+                    if (!m.Success) m = Regex.Match(line, @"^If an effect would create one or more (creature )?tokens under your control, it creates (twice|three times) that many of those tokens instead$", RegexOptions.IgnoreCase);
+                    if (m.Success && (!m.Groups[1].Success || type.Contains("Creature", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        int k = m.Groups[2].Value.StartsWith("three", StringComparison.OrdinalIgnoreCase) ? 3 : 2;
+                        Write($"{o.ShownName}: {count} becomes {count * k}.");
+                        count *= k;
+                        continue;
+                    }
+                    var plus = Regex.Match(line, @"^If you would create one or more (\w+) tokens, instead create those tokens plus an additional \1 token$", RegexOptions.IgnoreCase);
+                    if (plus.Success && (token.Name ?? "").Contains(plus.Groups[1].Value, StringComparison.OrdinalIgnoreCase))
+                    { Write($"{o.ShownName}: one more {plus.Groups[1].Value}."); count += 1; }
+                }
+            return count;
         }
 
         /// <summary>Printed (or given) "~ can't be blocked" / "~ can't block" on a creature.</summary>
@@ -3792,6 +4849,117 @@ namespace BreakersOfE.Playtest
         /// <summary>Combat damage has been dealt this combat.</summary>
         public bool CombatDealt => Seats.Any(s => s.Battlefield.Any(c => c.Attacking && c.DealtCombat));
 
+        /// <summary>An Aura on it says "Enchanted creature (permanent) can't attack" / "can't block" / "can't attack or block" (an Aura): its name.</summary>
+        private string? AttachedSays(GameCard c, string what) =>
+            Seats.SelectMany(s => s.Battlefield).FirstOrDefault(o => o.AttachedTo == c.Id && !o.FaceDown && !o.LostAbilities &&
+                Regex.IsMatch(o.ShownText ?? "", $@"\b(?:Enchanted|Equipped) (?:creature|permanent) can't (?:attack or block|{what})\b", RegexOptions.IgnoreCase))?.ShownName;
+
+        /// <summary>
+        /// The combat damage a creature assigns: its power, or its toughness where a rule says so ("each creature assigns combat
+        /// damage equal to its toughness rather than its power"; "during your turn"; an Equipment's "as long as
+        /// equipped creature's toughness is greater than its power").
+        /// </summary>
+        public int CombatPower(GameCard c)
+        {
+            int power = Math.Max(0, c.PowerNow ?? 0), tough = Math.Max(0, c.ToughnessNow ?? 0);
+            foreach (var s in Seats)
+                foreach (var o in s.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                    foreach (var said in Statics.Sentences(o))
+                    {
+                        string line = Abilities.Tilde(said, o.FaceName(o.BackUp ? 1 : 0));
+                        if (Regex.IsMatch(line, @"^(?:(During your turn), )?each creature assigns combat damage equal to its toughness rather than its power$", RegexOptions.IgnoreCase) &&
+                            (!line.StartsWith("During your turn", StringComparison.OrdinalIgnoreCase) || ActiveSeat == s.Index)) return tough;
+                        if (o.Id == c.Id && Regex.IsMatch(line, @"^~ assigns combat damage equal to its toughness rather than its power$", RegexOptions.IgnoreCase)) return tough;
+                        if (o.AttachedTo == c.Id && Regex.IsMatch(line, @"^As long as (?:equipped|enchanted) creature's toughness is greater than its power, it assigns combat damage equal to its toughness rather than its power$", RegexOptions.IgnoreCase) && tough > power) return tough;
+                    }
+            return power;
+        }
+
+        /// <summary>A permanent on the battlefield says this (one of its sentences), for a rule that changes the game for everyone.</summary>
+        private GameCard? AnySays(string pattern) =>
+            Seats.SelectMany(s => s.Battlefield).FirstOrDefault(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities &&
+                Statics.Sentences(o).Any(l => Regex.IsMatch(l, pattern, RegexOptions.IgnoreCase)));
+
+        /// <summary>
+        /// "Creatures can't attack you unless their controller pays {2} for each creature they control that's attacking you": what attacking this way costs, and which cards ask it. Planeswalkers count as their controller.
+        /// </summary>
+        public (int Total, GameCard? Source, List<string> Why) AttackTax(Seat attacker, IReadOnlyList<(int Id, int Target)> attackers)
+        {
+            int total = 0;
+            GameCard? first = null;
+            var why = new List<string>();
+            foreach (var def in Seats.Where(s => s.Index != attacker.Index))
+            {
+                int atPlayer = attackers.Count(a => DefendingSeatOf(attacker, a.Target) == def.Index && (a.Target <= 0 || FindAny(a.Target) is not { } w || !w.TypeNow.Contains("Planeswalker", StringComparison.OrdinalIgnoreCase)));
+                int atWalkers = attackers.Count(a => a.Target > 0 && FindAny(a.Target) is { } w && w.Seat == def.Index && w.TypeNow.Contains("Planeswalker", StringComparison.OrdinalIgnoreCase));
+                foreach (var o in def.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                    foreach (var line in Statics.Sentences(o))
+                    {
+                        var m = Regex.Match(line, @"^Creatures can't attack you(?<pw> or planeswalkers you control)? unless their controller pays \{(?<n>\d+|X)\} for each (?:creature they control that's attacking you|of those creatures)(?:, where X is (?<x>.+))?$", RegexOptions.IgnoreCase);
+                        if (!m.Success) continue;
+                        int count = atPlayer + (m.Groups["pw"].Success ? atWalkers : 0);
+                        if (count == 0) continue;
+                        int each = m.Groups["n"].Value == "X" ? (m.Groups["x"].Success ? Statics.CountOf(m.Groups["x"].Value, o, def, Seats) ?? 0 : 0) : int.Parse(m.Groups["n"].Value);
+                        if (each <= 0) continue;
+                        total += each * count;
+                        first ??= o;
+                        why.Add($"{o.ShownName}: {{{each}}} × {count}");
+                    }
+            }
+            return (total, first, why);
+        }
+
+        /// <summary>The player an attack goes at: 0 = the first other player, a planeswalker's or battle's id = its controller, -100 - n = player n.</summary>
+        private int DefendingSeatOf(Seat attacker, int target)
+        {
+            if (target <= -100) return -target - 100;
+            if (target > 0 && FindAny(target) is { } o) return o.Seat;
+            return DefenderOf(attacker)?.Index ?? -1;
+        }
+
+        /// <summary>
+        /// Why this player can't cast this card now (or play this land), or null: "You can't cast creature spells", "Your opponents
+        /// can't cast spells during your turn", "You can't play lands", "Players can't cast noncreature spells".
+        /// </summary>
+        public string? CantCastWhy(Seat seat, GameCard card)
+        {
+            // Its own: "You can't cast ~ unless an opponent lost life this turn."
+            if (Regex.IsMatch(Abilities.Tilde(card.ShownText ?? "", card.FaceName(0)), @"You can't cast ~ unless an opponent lost life this turn", RegexOptions.IgnoreCase) &&
+                !Seats.Any(s => s.Index != seat.Index && s.LifeLostThisTurn > 0))
+                return $"{card.ShownName} can't be cast unless an opponent lost life this turn.";
+            bool land = card.IsLandNow || card.FaceType(card.BackUp ? 1 : 0).Contains("Land", StringComparison.OrdinalIgnoreCase) && !card.FaceType(0).Contains("Creature", StringComparison.OrdinalIgnoreCase);
+            foreach (var s in Seats)
+                foreach (var o in s.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                    foreach (var line in Statics.Sentences(o))
+                    {
+                        var m = Regex.Match(line, @"^(?<who>You|Your opponents|Players|Each opponent|Each player) can't (?<verb>cast|play) (?<what>.*?)(?:spells|lands)(?<when> during your turn| during (?:each of )?your opponents' turns)?$", RegexOptions.IgnoreCase);
+                        if (!m.Success) continue;
+                        string who = m.Groups["who"].Value.ToLowerInvariant();
+                        bool mine = s.Index == seat.Index;
+                        if (who == "you" && !mine) continue;
+                        if ((who == "your opponents" || who == "each opponent") && mine) continue;
+                        if (m.Groups["when"].Success)
+                        {
+                            bool ownersTurn = ActiveSeat == s.Index;
+                            if (m.Groups["when"].Value.Contains("opponents", StringComparison.OrdinalIgnoreCase) ? ownersTurn : !ownersTurn) continue;
+                        }
+                        bool aboutLands = line.EndsWith("lands", StringComparison.OrdinalIgnoreCase);
+                        if (aboutLands != land) continue;
+                        string what = m.Groups["what"].Value.Trim();
+                        if (!aboutLands && what.Length > 0 && !Abilities.Fits(card, Abilities.FilterFor(what))) continue;
+                        return $"{o.ShownName}: {line}.";
+                    }
+            return null;
+        }
+
+        /// <summary>Indestructible (its own, or given by another card): "destroy" leaves it, and the log says so.</summary>
+        private bool Indestructible(GameCard o)
+        {
+            if (!HasKeyword(o, "Indestructible")) return false;
+            Write($"{o.ShownName} is indestructible: it isn't destroyed.");
+            return true;
+        }
+
         private bool HasKeyword(GameCard c, string keyword) =>
             Keywords.For(c, Seats[c.Seat], Seats, ActiveSeat).Any(k => k.StartsWith(keyword, StringComparison.OrdinalIgnoreCase));
 
@@ -3813,10 +4981,12 @@ namespace BreakersOfE.Playtest
             bool lifted = c.TempKeywords.Contains("Can attack");
             if (kw.Contains("Defender") && !lifted) return "It has defender: it can't attack.";
             if (kw.Contains("Can't attack") || Says(c, "can't attack")) return "It can't attack.";
+            if (AttachedSays(c, "attack") is { } fetter) return $"{fetter} says it can't attack.";
             foreach (var line in (c.ShownText ?? "").Replace("\r", "").Split('\n'))
             {
-                var m = Regex.Match(Abilities.Tilde(line.Trim(), c.Card.Name), @"^(?:~|This creature) can't attack unless (.+?)\.?$", RegexOptions.IgnoreCase);
+                var m = Regex.Match(Abilities.Tilde(line.Trim(), c.Card.Name), @"^(?:~|This creature) can't attack(?: or block)? unless (.+?)\.?$", RegexOptions.IgnoreCase);
                 if (!m.Success) continue;
+                if (Statics.Holds("as long as " + m.Groups[1].Value, c, Seats[c.Seat], Seats, ActiveSeat) == false) return $"It can't attack unless {m.Groups[1].Value}.";
                 var cnt = Regex.Match(m.Groups[1].Value, @"^there are (\w+) or more (\w+?)s? on the battlefield$", RegexOptions.IgnoreCase);
                 if (cnt.Success && Abilities.Number(cnt.Groups[1].Value) is int need)
                 {
@@ -3834,14 +5004,40 @@ namespace BreakersOfE.Playtest
         /// Why a creature can't block (this attacker, when given), or null: tapped; "can't block"; "can't block creatures with power
         /// 2 or greater" (Ironclaw Orcs); flying (only flying or reach); "can't be blocked" (Rogue's Passage); landwalk.
         /// </summary>
-        public string? CantBlockWhy(GameCard b, GameCard? attacker = null)
+        public string? CantBlockWhy(GameCard b, GameCard? attacker = null, bool alreadyBlocking = false)
         {
             if (!b.IsCreatureNow || b.MergedInto != 0) return "It isn't a creature.";
-            if (b.Tapped) return "It's tapped: a tapped creature can't block.";
+            // Tapped after it was put on a block ({T} ability used while blocking): it keeps blocking.
+            if (b.Tapped && !alreadyBlocking) return "It's tapped: a tapped creature can't block.";
             var kw = Keywords.For(b, Seats[b.Seat], Seats, ActiveSeat);
             if (kw.Contains("Can't block") || Says(b, "can't block")) return "It can't block.";
+            if (AttachedSays(b, "block") is { } fetter) return $"{fetter} says it can't block.";
+            foreach (var line in (b.ShownText ?? "").Replace("\r", "").Split('\n'))
+                if (Regex.Match(Abilities.Tilde(line.Trim(), b.Card.Name), @"^(?:~|This creature) can't attack or block unless (.+?)\.?$", RegexOptions.IgnoreCase) is { Success: true } ub &&
+                    Statics.Holds("as long as " + ub.Groups[1].Value, b, Seats[b.Seat], Seats, ActiveSeat) == false)
+                    return $"It can't block unless {ub.Groups[1].Value}.";
             if (attacker == null) return null;
+            if (AttachedSays(attacker, "be blocked") is { } cloak) return $"{cloak} says {attacker.ShownName} can't be blocked.";
+            // "As long as enchanted creature is blue, it gets +1/+1 and can't be blocked."
+            if (Seats.SelectMany(s => s.Battlefield).FirstOrDefault(o => o.AttachedTo == attacker.Id && !o.FaceDown && !o.LostAbilities &&
+                    Statics.Sentences(o).Any(l => Regex.Match(l, @"^As long as (?:enchanted|equipped) creature is (\w+), it (?:gets [+-]\d+/[+-]\d+ and )?can't be blocked$", RegexOptions.IgnoreCase) is { Success: true } q &&
+                                                  Abilities.Fits(attacker, q.Groups[1].Value))) is { } aura)
+                return $"{aura.ShownName} says {attacker.ShownName} can't be blocked.";
+            // "Creatures you control with power 2 or less can't be blocked by creatures with power 3 or greater";
+            // "Creatures you control that are enchanted … can't be blocked except by creatures with defender".
+            foreach (var o in Seats[attacker.Seat].Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                foreach (var said in Statics.Sentences(o))
+                {
+                    var dl = Regex.Match(said, @"^Creatures you control with power (\w+) or less can't be blocked by creatures with power (\w+) or greater$", RegexOptions.IgnoreCase);
+                    if (dl.Success && Abilities.Number(dl.Groups[1].Value) is int small && Abilities.Number(dl.Groups[2].Value) is int big &&
+                        (attacker.PowerNow ?? 0) <= small && (b.PowerNow ?? 0) >= big)
+                        return $"{o.ShownName}: power {small} or less can't be blocked by power {big} or greater.";
+                    var ex = Regex.Match(said, @"^Creatures you control that are enchanted get [+-]\d+/[+-]\d+ and can't be blocked except by creatures with (\w+)$", RegexOptions.IgnoreCase);
+                    if (ex.Success && Seats.Any(s => s.Battlefield.Any(x => x.AttachedTo == attacker.Id && x.IsAura)) && !kw.Contains(ex.Groups[1].Value, StringComparer.OrdinalIgnoreCase))
+                        return $"{o.ShownName}: {attacker.ShownName} can't be blocked except by creatures with {ex.Groups[1].Value.ToLowerInvariant()}.";
+                }
             var akw = Keywords.For(attacker, Seats[attacker.Seat], Seats, ActiveSeat);
+            if (akw.Contains("Horsemanship") && !kw.Contains("Horsemanship")) return $"{attacker.ShownName} has horsemanship: only a creature with horsemanship can block it.";
             if (akw.Contains("Can't be blocked") || Says(attacker, "can't be blocked")) return $"{attacker.ShownName} can't be blocked.";
             if (akw.Contains("Flying") && !kw.Contains("Flying") && !kw.Contains("Reach")) return $"{attacker.ShownName} has flying: only a creature with flying or reach can block it.";
             foreach (var walk in akw.Where(k => k.EndsWith("walk")))
@@ -3849,6 +5045,7 @@ namespace BreakersOfE.Playtest
                 string land = walk[..^4];                                                   // Islandwalk → Island
                 if (Seats[b.Seat].Battlefield.Any(o => o.MergedInto == 0 && Abilities.Fits(o, land))) return $"{attacker.ShownName} has {walk.ToLowerInvariant()}: you control a {land}, so it can't be blocked.";
             }
+            if (CombatEvasionWhy(b, attacker, kw, akw) is { } evade) return evade;
             foreach (var line in (b.ShownText ?? "").Replace("\r", "").Split('\n'))
             {
                 var m = Regex.Match(Abilities.Tilde(line.Trim(), b.Card.Name), @"^(?:~|This creature) can't block creatures with power (\w+) or (greater|less)\.?$", RegexOptions.IgnoreCase);
@@ -3873,7 +5070,12 @@ namespace BreakersOfE.Playtest
                 if (blockers.Count == 1 && HasKeyword(a, "Menace"))
                     list.Add($"{a.ShownName} has menace: it can't be blocked except by two or more creatures ({blockers[0].ShownName} alone).");
                 foreach (var b in blockers)
-                    if (CantBlockWhy(b, a) is { } why) list.Add($"{b.ShownName} can't block {a.ShownName}: {why}");
+                    if (CantBlockWhy(b, a, alreadyBlocking: true) is { } why) list.Add($"{b.ShownName} can't block {a.ShownName}: {why}");
+                // "All creatures able to block ~ do so" (lure): each one that could block it and doesn't.
+                if (!a.LostAbilities && Statics.Sentences(a).Any(l => Regex.IsMatch(Abilities.Tilde(l, a.FaceName(a.BackUp ? 1 : 0)), @"^All creatures able to block (?:~|this creature|enchanted creature) do so$", RegexOptions.IgnoreCase)) &&
+                    DefendingSeatOf(Seats[a.Seat], a.AttackTarget) is int ds && ds >= 0)
+                    foreach (var b in Seats[ds].Battlefield.Where(o => o.IsCreatureNow && o.MergedInto == 0 && o.Blocking != a.Id && CantBlockWhy(o, a) == null))
+                        list.Add($"{a.ShownName}: all creatures able to block it do so, and {b.ShownName} can.");
             }
             return list;
         }
@@ -3993,7 +5195,6 @@ namespace BreakersOfE.Playtest
             HasKeyword(attacker, "Deathtouch") ? 1 : Math.Max(0, (blocker.ToughnessNow ?? 0) - blocker.Damage);
 
         /// <summary>A creature that deals and takes no combat damage this turn (Maze of Ith).</summary>
-        private static bool NoCombatDamage(GameCard c) => c.TempKeywords.Contains("No combat damage");
 
         public void CombatDamage()
         {
@@ -4006,21 +5207,30 @@ namespace BreakersOfE.Playtest
                 var deathtouched = new HashSet<int>();
                 var died = new List<GameCard>();
                 var hitWalkers = new HashSet<int>();                                     // planeswalkers and battles dealt damage
+                var hitPlayers = new List<GameCard>();                                   // creatures that dealt combat damage to a player this step
                 var blocked = attackers.Where(a => Seats.Any(s => s.Battlefield.Any(b => b.Blocking == a.Id))).Select(a => a.Id).ToHashSet();
                 bool OnField(GameCard c) => Seats[c.Seat].Find(c.Id) is { } live && Seats[c.Seat].ZoneOf(live) == Zone.Battlefield;
                 void Hit(GameCard from, GameCard to, int amount)
                 {
                     if (amount <= 0) return;
-                    if (NoCombatDamage(from) || NoCombatDamage(to)) { Write($"Combat damage between {from.ShownName} and {to.ShownName} is prevented."); return; }
+                    if (CombatPrevented(from, true) || CombatPrevented(to, false)) { Write(CombatPrevented(from, true) ? $"{Poss(from.ShownName)} combat damage is prevented." : $"Combat damage to {to.ShownName} is prevented."); return; }
+                    // Protection from the creature dealing it: prevented (no lifelink, no deathtouch).
+                    if (AnySays(@"^Damage can't be prevented$") == null && Keywords.ProtectedFrom(to, from, Seats, ActiveSeat) is { } pq)
+                    { Write($"{to.ShownName} has protection from {pq}: {Poss(from.ShownName)} combat damage to it is prevented."); return; }
+                    amount = WithDamageEffects(Seats[from.Seat], amount, true, from);
                     LoyaltyFromCombat(from, amount);
-                    MarkDamage(to, amount);
+                    _combatMarking = true;
+                    try { MarkDamage(to, amount, from); }
+                    finally { _combatMarking = false; }
+                    if (Reminders.Damaged(Seats, to, from, amount, true, Phase) is { Count: > 0 } dmg) Remind(dmg);
                     if (HasKeyword(from, "Deathtouch")) deathtouched.Add(to.Id);
                     if (HasKeyword(from, "Lifelink")) ChangeLife(Seats[from.Seat], amount);
                 }
                 void HitDefender(GameCard a, int amount)
                 {
                     if (amount <= 0) return;
-                    if (NoCombatDamage(a)) { Write($"{Poss(a.ShownName)} combat damage is prevented."); return; }
+                    if (CombatPrevented(a, true)) { Write($"{Poss(a.ShownName)} combat damage is prevented."); return; }
+                    amount = WithDamageEffects(Seats[a.Seat], amount, true, a);
                     LoyaltyFromCombat(a, amount);
                     if (a.AttackTarget > 0 && FindAny(a.AttackTarget) is { } target && OnField(target))
                     {
@@ -4033,9 +5243,13 @@ namespace BreakersOfE.Playtest
                     {
                         if (HasKeyword(a, "Infect")) ChangePlayerCounter(defender, "Poison", amount);
                         else DamagePlayer(defender, amount);
+                        // Toxic N: that many poison counters too, as it deals combat damage to a player.
+                        if (!a.LostAbilities && Regex.Match(a.ShownText ?? "", @"(?:^|\n)Toxic (\d+)", RegexOptions.IgnoreCase) is { Success: true } tox)
+                            ChangePlayerCounter(defender, "Poison", int.Parse(tox.Groups[1].Value));
                         Write($"{a.ShownName} deals {amount} combat damage to {defender.Name}.");
                         // "Whenever a creature deals combat damage to one of your opponents, …" (Gix): reminders, with Do it.
                         if (Reminders.CombatHit(Seats[a.Seat], a, Phase) is { Count: > 0 } hit) Remind(hit);
+                        hitPlayers.Add(a);
                         if (a.IsCommander)
                         {
                             int had = defender.CommanderDamage.GetValueOrDefault(a.Id);
@@ -4059,7 +5273,7 @@ namespace BreakersOfE.Playtest
                         var blockers = Seats.SelectMany(s => s.Battlefield.Where(b => b.Blocking == a.Id && b.MergedInto == 0)).Where(OnField).OrderBy(b => b.BlockOrder).ToList();
                         if (Strikes(a))
                         {
-                            int power = Math.Max(0, a.PowerNow ?? 0);
+                            int power = CombatPower(a);
                             bool trample = HasKeyword(a, "Trample");
                             if (blockers.Count == 0)
                             {
@@ -4088,8 +5302,12 @@ namespace BreakersOfE.Playtest
                                 if (left > 0 && trample) HitDefender(a, left);
                             }
                         }
-                        foreach (var b in blockers.Where(Strikes)) Hit(b, a, Math.Max(0, b.PowerNow ?? 0));
+                        foreach (var b in blockers.Where(Strikes)) Hit(b, a, CombatPower(b));
                     }
+                    // "Whenever one or more creatures you control deal combat damage to a player": once per step, per player.
+                    foreach (var grp in hitPlayers.GroupBy(h => h.Seat))
+                        if (Reminders.CombatHitBatch(Seats[grp.Key], grp.ToList(), Seats, Phase) is { Count: > 0 } batch) Remind(batch);
+                    hitPlayers.Clear();
                     // Lethal damage: to the graveyard (between first strike and the rest, too).
                     CheckDeaths(deathtouched, died);
                     foreach (var s in Seats)
@@ -4172,10 +5390,33 @@ namespace BreakersOfE.Playtest
 
         // ── Damage, counters on you, the stack, notes ────────────────────
         /// <summary>Mark damage on a card (a negative number takes some off). It wears off at the end of the turn.</summary>
-        public void MarkDamage(GameCard card, int n)
+        /// <summary>Combat damage being marked: its triggers are raised by combat, with the source.</summary>
+        private bool _combatMarking;
+
+        public void MarkDamage(GameCard card, int n, GameCard? from = null)
         {
             var c = Seats[card.Seat].Find(card.Id);
             if (c == null || n == 0) return;
+            var src = from ?? _effectSource;
+            // Protection from the source: the damage is prevented (unless damage can't be prevented).
+            if (n > 0 && src != null && AnySays(@"^Damage can't be prevented$") == null && Keywords.ProtectedFrom(c, src, Seats, ActiveSeat) is { } pq)
+            {
+                Write($"{c.ShownName} has protection from {pq}: the {n} damage from {src.ShownName} is prevented.");
+                return;
+            }
+            // Wither and infect: a creature is dealt damage as -1/-1 counters.
+            if (n > 0 && src != null && c.IsCreatureNow && (HasKeyword(src, "Infect") || HasKeyword(src, "Wither")))
+            {
+                Remember($"{n} damage to {c.ShownName} as -1/-1 counters");
+                Write($"{src.ShownName} has {(HasKeyword(src, "Infect") ? "infect" : "wither")}: {c.ShownName} gets {n} -1/-1 counter{(n == 1 ? "" : "s")} instead of damage.");
+                _batch++;
+                try { AddCounters(c, "-1/-1", n); }
+                finally { _batch--; }
+                if (!_combatMarking && Reminders.Damaged(Seats, c, null, n, false, Phase) is { Count: > 0 } dealt0) Remind(dealt0);
+                Done();
+                Settle();
+                return;
+            }
             // Damage to a planeswalker takes loyalty off; to a battle, defense (no damage is marked on either).
             string type = c.TypeNow;
             bool walker = !c.IsCreatureNow && type.Contains("Planeswalker", StringComparison.OrdinalIgnoreCase);
@@ -4196,10 +5437,27 @@ namespace BreakersOfE.Playtest
                 }
                 return;
             }
+            // "If damage would be dealt to another creature you control, prevent that damage. Put a +1/+1 counter on that creature for
+            // each 1 damage prevented this way": prevented, and the counters go on instead.
+            if (n > 0 && c.IsCreatureNow && AnySays(@"^Damage can't be prevented$") == null &&
+                Seats[c.Seat].Battlefield.FirstOrDefault(o => o.Id != c.Id && !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities &&
+                    Statics.Sentences(o).Any(l => Regex.IsMatch(l, @"^If damage would be dealt to another creature you control, prevent that damage$", RegexOptions.IgnoreCase))) is { } guard)
+            {
+                bool grow = Statics.Sentences(guard).Any(l => Regex.IsMatch(l, @"^Put a \+1/\+1 counter on that creature for each 1 damage prevented this way$", RegexOptions.IgnoreCase));
+                Remember($"{n} damage to {c.ShownName} prevented");
+                Write($"{guard.ShownName}: the {n} damage to {c.ShownName} is prevented" + (grow ? $"; it gets {n} +1/+1 counter{(n == 1 ? "" : "s")} instead." : "."));
+                _batch++;
+                try { if (grow) AddCounters(c, "+1/+1", n); }
+                finally { _batch--; }
+                Done();
+                return;
+            }
             int next = Math.Max(0, c.Damage + n);
             if (next == c.Damage) return;
             Remember($"Damage on {c.ShownName}");
             c.Damage = next;
+            // "Whenever ~ is dealt damage", "Whenever a creature is dealt damage" (combat damage says so itself, with its source).
+            if (n > 0 && !_combatMarking && Reminders.Damaged(Seats, c, null, n, false, Phase) is { Count: > 0 } dealt) Remind(dealt);
             Write(next == 0 ? $"{c.ShownName} has no damage marked."
                             : $"{c.ShownName} has {next} damage marked" +
                               (c.ToughnessNow is int t && next >= t ? $" (its toughness is {t}: that's lethal)." : "."));
@@ -4335,8 +5593,29 @@ namespace BreakersOfE.Playtest
             // (so a 0/0 Clone doesn't die first); itself again once it leaves the battlefield.
             if (copyOf != null && FindAny(copyOf.Id) is { } src && !c.IsInstantOrSorceryNow)
             {
+                Remember($"{c.ShownName} resolves as a copy of {src.ShownName}");
+                EnterAsCopy(c, src, x, y);
+                return;
+            }
+            ResolveRest(seat, c, x, y);
+        }
+
+        /// <summary>
+        /// Put a card straight onto the battlefield (from the library, graveyard …, not cast) as a copy of <paramref name="copyOf"/>:
+        /// "You may have ~ enter as a copy of …" still applies, so a 0/0 Mirror Image doesn't die first.
+        /// </summary>
+        public void PutAsCopy(GameCard card, GameCard copyOf, double x, double y)
+        {
+            var seat = Seats[card.Seat];
+            if (seat.Find(card.Id) is not { } c || FindAny(copyOf.Id) is not { } src) return;
+            Remember($"{c.ShownName} onto the battlefield as a copy of {src.ShownName}");
+            EnterAsCopy(c, src, x, y);
+        }
+
+        /// <summary>It enters as that card (itself again once it leaves the battlefield), with what its "except …" says.</summary>
+        private void EnterAsCopy(GameCard c, GameCard src, double x, double y)
+        {
                 string was = c.ShownName;
-                Remember($"{was} resolves as a copy of {src.ShownName}");
                 _batch++;
                 try
                 {
@@ -4345,17 +5624,28 @@ namespace BreakersOfE.Playtest
                     c.Layout = src.Layout;
                     Move(c, Zone.Battlefield, Place.Top, x, y);
                     Write($"{was} entered as a copy of {src.ShownName}.");
+                    // "…, except it's an artifact in addition to its other types" / "except it enters with an additional +1/+1 counter": noted.
+                    var except = Regex.Match(c.CopiedFrom?.OracleText ?? "", @"enter(?: the battlefield)? as a copy of [^,]+, except (.+?)(?:\.|$)", RegexOptions.IgnoreCase);
+                    if (except.Success)
+                    {
+                        var counter = Regex.Match(except.Groups[1].Value, @"enters with an additional \+1/\+1 counter", RegexOptions.IgnoreCase);
+                        if (counter.Success) { c.Counters["+1/+1"] = c.Counters.GetValueOrDefault("+1/+1") + 1; Write($"{was}: an additional +1/+1 counter."); }
+                        else Write($"{was} copies it, except {except.Groups[1].Value} (yours to keep in mind).");
+                    }
                 }
                 finally { _batch--; }
                 Done();
-                return;
-            }
+        }
+
+        /// <summary>The rest of a stack card resolving (not as a copy): an Aura or mutate onto its target, otherwise where it goes.</summary>
+        private void ResolveRest(Seat seat, GameCard c, double x, double y)
+        {
             // Cast with a target (an Aura, or mutating): still there? Attach or merge. Gone? An Aura goes to the
             // graveyard (it has nothing to enchant); a mutating creature just enters on its own.
             if (c.PendingTarget != 0)
             {
-                var host = seat.Find(c.PendingTarget);
-                bool there = host != null && seat.ZoneOf(host) == Zone.Battlefield && host.MergedInto == 0;
+                var host = FindAny(c.PendingTarget);                        // an Aura can enchant another player's creature
+                bool there = host != null && Seats[host.Seat].ZoneOf(host) == Zone.Battlefield && host.MergedInto == 0 && (!c.PendingMutate || host.Seat == seat.Index);
                 if (there && c.PendingMutate) { Merge(c, host!, c.PendingOnTop); return; }
                 if (there) { Attach(c, host!); return; }
                 if (!c.PendingMutate)
@@ -4403,13 +5693,13 @@ namespace BreakersOfE.Playtest
             }
             if (merged.Count > 0)
                 Write($"{string.Join(", ", merged.Select(m => m.FaceName(0)))} went along with it (merged by mutate).");
-            foreach (var a in seat.Battlefield.Where(o => ids.Contains(o.AttachedTo)).ToList())
+            foreach (var (aSeat, a) in Seats.SelectMany(s => s.Battlefield.Where(o => ids.Contains(o.AttachedTo)).Select(o => (s, o))).ToList())   // another player's Aura on it too
             {
                 if (a.IsAura)
                 {
-                    seat.Battlefield.Remove(a);
+                    aSeat.Battlefield.Remove(a);
                     a.Reset();
-                    if (!a.IsToken) seat.Graveyard.Insert(0, a);
+                    if (!a.IsToken) aSeat.Graveyard.Insert(0, a);
                     Write($"{a.ShownName} went to the graveyard (what it enchanted left).");
                 }
                 else

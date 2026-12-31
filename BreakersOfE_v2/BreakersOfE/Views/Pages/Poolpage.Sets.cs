@@ -86,16 +86,56 @@ namespace BreakersOfE.Views.Pages
         private const double SetTileWidth = 300;   // matches XAML
         private const double SetTileMargin = 8;
 
-        private void BuildSetTilesIfNeeded()
-        {
-            if (_setTiles != null || _currentTag != "Cards") return;      // tiles come from the Cards pool
+        private bool _setTilesBuilding;
 
+        /// <summary>
+        /// Show the set tiles. The first time (per pool load) they're built off
+        /// the UI thread — it takes a while on a slower computer — with a
+        /// "Building the set list…" note, so BoE doesn't look frozen.
+        /// </summary>
+        private async void ShowSetTiles(bool scrollToTop)
+        {
+            if (_setTiles == null)
+            {
+                if (_setTilesBuilding || _currentTag != "Cards") return;   // tiles come from the Cards pool
+                _setTilesBuilding = true;
+                ShowBusy("Building the set list…");
+                var cards = _vm.AllRows.OfType<Models.PoolCard>().ToList();
+                try
+                {
+                    var (sets, releases, groups) = await System.Threading.Tasks.Task.Run(() => BuildSetData(cards));
+                    _setTiles = sets;
+                    _releaseTiles = releases;
+                    _setGroups = groups;
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Set tiles: {ex.Message}");
+                }
+                finally
+                {
+                    _setTilesBuilding = false;
+                    HideBusy();
+                }
+                if (_setTiles == null || _viewMode != PoolViewMode.Sets) return;
+            }
+            RebuildSetRows();
+            _vm.Title = SetsTitle();
+            _vm.StatusText = SetsStatus();
+            UpdateBackButton();
+            if (scrollToTop && SetList.Items.Count > 0) SetList.ScrollIntoView(SetList.Items[0]);
+        }
+
+        /// <summary>The tiles from the Cards pool's rows (and the other tables' sets): runs off the UI thread.</summary>
+        private static (List<SetTile> sets, List<SetTile> releases, List<(string section, List<SetTile> tiles)> groups)
+            BuildSetData(List<Models.PoolCard> cards)
+        {
             var bySet = new Dictionary<string, SetTile>(StringComparer.OrdinalIgnoreCase);
 
             // The set browser always sits on the Cards pool, whose rows already
             // carry their owned counts (OwnedCountService, filled on load) — no
             // second collection read, and no reflection over 100K rows.
-            foreach (var card in _vm.AllRows.OfType<Models.PoolCard>())
+            foreach (var card in cards)
             {
                 string code = card.SetCode ?? "";
                 if (string.IsNullOrWhiteSpace(code)) continue;
@@ -130,28 +170,30 @@ namespace BreakersOfE.Views.Pages
                     tile.ReleasedAt = date;
             }
 
-            _setTiles = bySet.Values.ToList();
+            var setTiles = bySet.Values.ToList();
+            List<SetTile> releaseTiles;
 
             // Releases, from Scryfall's set families (saved by Update Database).
             // Without that list every set is its own tile, as before.
             if (Services.SetFamilies.Available)
             {
-                var all = new List<SetTile>(_setTiles);
+                var all = new List<SetTile>(setTiles);
                 all.AddRange(OtherTableTiles());
-                _releaseTiles = all
+                releaseTiles = all
                     .GroupBy(t => Services.SetFamilies.ReleaseOf(t.Code), StringComparer.OrdinalIgnoreCase)
                     .Select(g => MakeRelease(g.Key, g.ToList()))
                     .ToList();
             }
-            else _releaseTiles = _setTiles.ToList();
+            else releaseTiles = setTiles.ToList();
 
-            _setGroups = _releaseTiles
+            var groups = releaseTiles
                 .GroupBy(t => SetGrouping.SectionFor(t.SetType))
                 .OrderBy(g => SetGrouping.OrderOf(g.Key))
                 .Select(g => (section: g.Key, tiles: g.OrderByDescending(t => t.ReleasedAt, StringComparer.Ordinal)
                                       .ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
                                       .ToList()))
                 .ToList();
+            return (setTiles, releaseTiles, groups);
         }
 
         /// <summary>
@@ -159,7 +201,7 @@ namespace BreakersOfE.Views.Pages
         /// likeliest main set); its tile adds up every part. A release of one set
         /// is just that set's tile.
         /// </summary>
-        private static SetTile MakeRelease(string root, List<SetTile> parts)
+        internal static SetTile MakeRelease(string root, List<SetTile> parts)
         {
             var main = parts.FirstOrDefault(p => p.Table == "Cards" && string.Equals(p.Code, root, StringComparison.OrdinalIgnoreCase))
                        ?? parts.OrderBy(SetGrouping.MainRank)
@@ -267,7 +309,11 @@ namespace BreakersOfE.Views.Pages
         {
             if (FindRelease(_openRelease) is { } r) return r.Parts.Count == 1 ? "1 part" : $"{r.Parts.Count:N0} parts";
             bool releases = _releaseTiles.Any(t => t.IsRelease);
-            return $"{_releaseTiles.Count:N0} {(releases ? "releases" : "sets")}";
+            string what = releases ? "releases" : "sets";
+            int hidden = _releaseTiles.Count(t => t.IsHidden);
+            if (hidden == 0 || _setsShown < 0) return $"{_releaseTiles.Count:N0} {what}";
+            return $"{_releaseTiles.Count - hidden:N0} {what}   ·   {hidden:N0} hidden" +
+                   (_setsHiddenShown > 0 ? " (at the end)" : " (Hidden: Left Out)");
         }
 
         /// <summary>
@@ -327,7 +373,8 @@ namespace BreakersOfE.Views.Pages
         private void BtnSetCompletion_Click(object sender, RoutedEventArgs e)
         {
             if (_setTiles == null) return;
-            var win = new SetCompletionWindow(_setTiles, Window.GetWindow(this));
+            var tiles = _setTiles.Where(t => !t.IsHidden).ToList();      // Settings → Hidden sets: not counted
+            var win = new SetCompletionWindow(tiles, Window.GetWindow(this));
             win.SetOpened += tile =>
             {
                 win.Close();
@@ -352,8 +399,25 @@ namespace BreakersOfE.Views.Pages
             var groups = FindRelease(_openRelease) is { } release
                 ? new List<(string section, List<SetTile> tiles)> { (release.Name, release.Parts) }
                 : _setGroups;
-            foreach (var (section, tiles) in groups)
+            bool showHidden = Services.AppSettingsService.Current.SetsShowHidden;
+            bool allReleases = FindRelease(_openRelease) == null;
+            // All releases: hidden ones leave their sections for a "Hidden" section at
+            // the end (Hidden: Shown), or the page (Hidden: Left Out). A release's
+            // page keeps its hidden parts in place, greyed.
+            var hiddenTiles = new List<SetTile>();
+            if (allReleases && showHidden)
+                hiddenTiles = groups.SelectMany(g => g.tiles).Where(t => t.IsHidden)
+                                    .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            if (hiddenTiles.Count > 0)
+                groups = groups.Append((HiddenSection, hiddenTiles)).ToList();
+            int shown = 0;
+            foreach (var (section, all) in groups)
             {
+                var tiles = section == HiddenSection ? all
+                          : (allReleases || !showHidden) ? all.Where(t => !t.IsHidden).ToList()
+                          : all;
+                if (tiles.Count == 0) continue;
+                if (section != HiddenSection) shown += tiles.Count;
                 rows.Add(new SetBrowserRow
                 {
                     IsHeader = true,
@@ -367,8 +431,15 @@ namespace BreakersOfE.Views.Pages
                     });
             }
             _setRows = rows;
+            _setsShown = shown;
+            _setsHiddenShown = hiddenTiles.Count;
             SetList.ItemsSource = rows;
+            if (_viewMode == PoolViewMode.Sets && _setTiles != null) _vm.StatusText = SetsStatus();
         }
+
+        /// <summary>The section hidden releases go to (Settings → Hidden sets), last.</summary>
+        private const string HiddenSection = "Hidden";
+        private int _setsShown = -1, _setsHiddenShown;
 
         private void SetList_SizeChanged(object sender, SizeChangedEventArgs e)
         {
@@ -384,6 +455,76 @@ namespace BreakersOfE.Views.Pages
             if ((sender as FrameworkElement)?.DataContext is not SetTile tile) return;
             if (tile.IsRelease) ShowRelease(tile.Code);   // a release of several parts: its page
             else OpenPart(tile);                          // one set: its cards
+        }
+
+        // ══════════════════════════════════════════════════════════════════
+        // HIDDEN SETS (Settings → Hidden sets): greyed tiles, right-click
+        // Hide / Show, a Hidden section at the end, and "Hidden: Shown / Left Out".
+        // ══════════════════════════════════════════════════════════════════
+        private int _hiddenVersionSeen = -1;
+
+        /// <summary>Right-click a tile: Hide or Show it (a release: all its parts).</summary>
+        private void SetTile_MouseRightButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.DataContext is not SetTile tile) return;
+            e.Handled = true;
+            var codes = tile.AllCodes.ToList();
+            string what = tile.IsRelease ? $"{tile.Name} (all {codes.Count} parts)" : tile.Name;
+            var menu = new ContextMenu();
+            var hide = new MenuItem { Header = $"Hide {what}", IsEnabled = !tile.IsHidden,
+                                      ToolTip = "Leave it out of the Card Pool's lists and searches and the Edit pages' card lists (Settings → Hidden sets)" };
+            hide.Click += (_, _) => Services.HiddenSets.Set(codes, true);
+            var show = new MenuItem { Header = $"Show {what}", IsEnabled = tile.IsHidden || tile.IsPartlyHidden };
+            show.Click += (_, _) => Services.HiddenSets.Set(codes, false);
+            menu.Items.Add(hide);
+            menu.Items.Add(show);
+            menu.Items.Add(new Separator());
+            var choose = new MenuItem { Header = "Hidden Sets…", ToolTip = "Choose every set to hide (as in Settings)" };
+            choose.Click += (_, _) => Dialogs.HiddenSetsWindow.Open(Window.GetWindow(this));
+            menu.Items.Add(choose);
+            menu.PlacementTarget = (UIElement)sender;
+            menu.IsOpen = true;
+        }
+
+        /// <summary>"Hidden: Shown" (greyed, in a Hidden section at the end) ↔ "Hidden: Left Out" (remembered).</summary>
+        private void BtnHiddenSets_Click(object sender, RoutedEventArgs e)
+        {
+            var s = Services.AppSettingsService.Current;
+            s.SetsShowHidden = !s.SetsShowHidden;
+            Services.AppSettingsService.Save(s);
+            UpdateHiddenButton();
+            if (_viewMode == PoolViewMode.Sets) RebuildSetRows();
+        }
+
+        private void UpdateHiddenButton()
+        {
+            bool show = Services.AppSettingsService.Current.SetsShowHidden;
+            BtnHiddenSets.Content = show ? "Hidden: Shown" : "Hidden: Left Out";
+        }
+
+        /// <summary>Sets were hidden or shown (here, in Settings or another page): tiles, rows and lists again.</summary>
+        private void OnHiddenSetsChanged()
+        {
+            if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(OnHiddenSetsChanged)); return; }
+            _hiddenVersionSeen = Services.HiddenSets.Version;
+            foreach (var t in _releaseTiles) t.RefreshHidden();
+            if (_setTiles != null) foreach (var t in _setTiles) t.RefreshHidden();
+            if (_viewMode == PoolViewMode.Sets) RebuildSetRows();
+            else if (_vm.AllRows.Count > 0 && !_vm.IsLoading)
+            {
+                _vm.ApplyFilters();
+                SyncFilterPanel();
+            }
+        }
+
+        /// <summary>The page shows again: catch up on changes made while it was away.</summary>
+        private void HiddenSetsOnLoaded()
+        {
+            Services.HiddenSets.Changed -= OnHiddenSetsChanged;   // Loaded can come twice
+            Services.HiddenSets.Changed += OnHiddenSetsChanged;
+            UpdateHiddenButton();
+            if (_hiddenVersionSeen == -1) _hiddenVersionSeen = Services.HiddenSets.Version;
+            else if (_hiddenVersionSeen != Services.HiddenSets.Version) OnHiddenSetsChanged();
         }
 
         /// <summary>

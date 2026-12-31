@@ -22,5 +22,8 @@ Tip: Search on the Sets page finds a release by its name or any of its parts' na
 
 Step by step: [[howto-add-set]].
 
+## Hidden sets
+Releases you've hidden ([[hidden-sets]]) move to a **Hidden** section at the end, greyed. Right-click a tile → **Hide** or **Show**; on a release's page, right-click one part to hide just that set. **Hidden: Shown** at the top switches to **Hidden: Left Out** to take them off the page.
+
 ## Set Completion
-**Set Completion** lists every set with how many you own, how complete it is, the set's value and what's missing. **Only sets I own cards from** is ticked to start. Double-click a set to open it.
+**Set Completion** lists every set with how many you own, how complete it is, the set's value and what's missing. **Only sets I own cards from** is ticked to start. Double-click a set to open it. Hidden sets aren't listed.

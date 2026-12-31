@@ -334,7 +334,7 @@ namespace BreakersOfE.Views.Playtest
             // Their card as a target: click it while an ability waits for one. A double-click shows it big.
             v.MouseLeftButtonDown += (_, ev) =>
             {
-                if (_pick is { } p && p.Kind == PickKind.Ability && !pile)
+                if (_pick is { } p && !pile && (p.Kind == PickKind.Ability || p.Kind == PickKind.Attach && Find(p.CardId)?.IsAura == true))   // a target, or the creature an Aura goes on (Equipment: yours only)
                 {
                     ev.Handled = true;
                     if (Opp?.Find(id) is { } picked) CompletePick(picked);

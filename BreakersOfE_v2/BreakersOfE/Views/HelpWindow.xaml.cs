@@ -57,7 +57,32 @@ namespace BreakersOfE.Views
                 else if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { SearchBox.Focus(); SearchBox.SelectAll(); }
             };
             FillTree(null);
+            TopicTree.SizeChanged += (_, e) => { if (e.WidthChanged) FitTitles(); };
         }
+
+        /// <summary>
+        /// The tree gives its titles all the width they want, so a long one was
+        /// cut off instead of wrapping: each title gets the width left beside
+        /// its indent (again when the list is resized).
+        /// </summary>
+        private void FitTitles() => Dispatcher.BeginInvoke(new Action(() =>
+        {
+            double right = TopicTree.ActualWidth - SystemParameters.VerticalScrollBarWidth - 8;
+            if (right <= 0) return;
+            void Fit(ItemCollection items)
+            {
+                foreach (var item in items.OfType<TreeViewItem>())
+                {
+                    if (item.Header is TextBlock tb && tb.IsLoaded)
+                    {
+                        double x = tb.TranslatePoint(new Point(0, 0), TopicTree).X;
+                        tb.MaxWidth = Math.Max(60, right - x);
+                    }
+                    Fit(item.Items);
+                }
+            }
+            Fit(TopicTree.Items);
+        }), System.Windows.Threading.DispatcherPriority.Loaded);
 
         // ── Topic list and search ──────────────────────────────────────
         /// <summary>The topic list; with search words, only the topics that mention all of them.</summary>
@@ -97,6 +122,7 @@ namespace BreakersOfE.Views
                 SearchCount.Visibility = Visibility.Visible;
             }
             if (_current != null) SelectInTree(_current);
+            FitTitles();
         }
 
         private static TreeViewItem Item(HelpTopic t) =>

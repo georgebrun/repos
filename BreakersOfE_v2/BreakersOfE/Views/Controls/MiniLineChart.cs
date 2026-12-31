@@ -26,6 +26,7 @@ namespace BreakersOfE.Views.Controls
     {
         private IReadOnlyList<string> _labels = Array.Empty<string>();
         private IReadOnlyList<ChartSeries> _series = Array.Empty<ChartSeries>();
+        private IReadOnlyList<DateTime>? _dates;
 
         private const double LeftPad = 58;     // y-axis labels
         private const double BottomPad = 20;   // x-axis labels
@@ -38,10 +39,16 @@ namespace BreakersOfE.Views.Controls
             SizeChanged += (_, _) => Redraw();
         }
 
-        public void SetData(IReadOnlyList<string> xLabels, IReadOnlyList<ChartSeries> series)
+        /// <summary>
+        /// The points: one x label each. With <paramref name="dates"/> (one per
+        /// label), points are spaced by time (ten days apart sit further apart
+        /// than two); without, evenly.
+        /// </summary>
+        public void SetData(IReadOnlyList<string> xLabels, IReadOnlyList<ChartSeries> series, IReadOnlyList<DateTime>? dates = null)
         {
             _labels = xLabels;
             _series = series;
+            _dates = dates != null && dates.Count == xLabels.Count ? dates : null;
             Redraw();
         }
 
@@ -73,7 +80,11 @@ namespace BreakersOfE.Views.Controls
 
             double plotW = w - LeftPad - RightPad;
             double plotH = h - TopPad - BottomPad;
-            double X(int i) => LeftPad + (n == 1 ? plotW / 2 : plotW * i / (n - 1));
+            // By time when the dates are known (and span more than a moment), else evenly.
+            double span = _dates == null || n < 2 ? 0 : (_dates[n - 1] - _dates[0]).TotalSeconds;
+            double X(int i) => LeftPad + (n == 1 ? plotW / 2
+                                          : span > 0 ? plotW * (_dates![i] - _dates[0]).TotalSeconds / span
+                                          : plotW * i / (n - 1));
             double Y(decimal v) => TopPad + plotH * (double)((max - v) / (max - min));
 
             var grid = new SolidColorBrush(Color.FromArgb(0x30, 0x80, 0x80, 0x80));
@@ -90,13 +101,30 @@ namespace BreakersOfE.Views.Controls
                 Children.Add(lbl);
             }
 
-            // Date labels (thinned when crowded)
-            int step = Math.Max(1, (int)Math.Ceiling(n * 62.0 / plotW));
+            // Date labels: centred under their point, kept inside the chart (the
+            // last one isn't cut off at the right edge), and left out where they'd
+            // overlap; the first and last always show.
+            const double LabelW = 60, Gap = 4;
+            double LabelLeft(int i) => Math.Clamp(X(i) - LabelW / 2, 0, Math.Max(0, w - LabelW));
+            var keep = new List<int>();
             for (int i = 0; i < n; i++)
             {
-                if (i % step != 0 && i != n - 1) continue;
-                var lbl = new TextBlock { Text = _labels[i], FontSize = 10, Foreground = TextBrush, Width = 60, TextAlignment = TextAlignment.Center };
-                SetLeft(lbl, X(i) - 30);
+                if (keep.Count > 0 && LabelLeft(i) < LabelLeft(keep[^1]) + LabelW + Gap)
+                {
+                    if (i != n - 1) continue;
+                    while (keep.Count > 1 && LabelLeft(i) < LabelLeft(keep[^1]) + LabelW + Gap) keep.RemoveAt(keep.Count - 1);
+                    if (keep.Count == 1 && LabelLeft(i) < LabelLeft(keep[0]) + LabelW + Gap) continue;   // two labels don't fit: the first only
+                }
+                keep.Add(i);
+            }
+            foreach (int i in keep)
+            {
+                double left = LabelLeft(i);
+                var align = left <= 0 && X(i) - LabelW / 2 < 0 ? TextAlignment.Left
+                          : left < X(i) - LabelW / 2 ? TextAlignment.Right
+                          : TextAlignment.Center;
+                var lbl = new TextBlock { Text = _labels[i], FontSize = 10, Foreground = TextBrush, Width = LabelW, TextAlignment = align };
+                SetLeft(lbl, left);
                 SetTop(lbl, h - BottomPad + 3);
                 Children.Add(lbl);
             }

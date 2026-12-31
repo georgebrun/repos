@@ -19,6 +19,9 @@ namespace BreakersOfE.Playtest
         public string DeckId { get; set; } = "";
         public bool IsCommanderGame { get; set; }
 
+        /// <summary>Ascend: got the city's blessing (ten or more permanents with a card with ascend). Kept the rest of the game.</summary>
+        public bool CityBlessing { get; set; }
+
         public int Life { get; set; } = 20;
 
         // The log's grammar: "You have 3 poison" but "George has 3 poison".
@@ -47,6 +50,16 @@ namespace BreakersOfE.Playtest
 
         /// <summary>This turn: spells this player cast, and of those noncreature, and instants and sorceries ("Activate only if you've cast …").</summary>
         public int SpellsCast { get; set; }
+
+        /// <summary>This turn: the type lines of the spells this player cast ("The first historic spell you cast each turn …").</summary>
+        public List<string> CastTypes { get; set; } = new();
+
+        /// <summary>Life lost this turn ("for each 1 life your opponents have lost this turn", "unless an opponent lost life this turn").</summary>
+        public int LifeLostThisTurn { get; set; }
+
+        /// <summary>Lands played this turn (not put onto the battlefield by an effect), and extra land plays a spell gave this turn.</summary>
+        public int LandsPlayedThisTurn { get; set; }
+        public int ExtraLandsThisTurn { get; set; }
         public int NoncreatureCast { get; set; }
         public int InstantSorceryCast { get; set; }
 
@@ -173,7 +186,7 @@ namespace BreakersOfE.Playtest
                 Mulligans = Mulligans, Kept = Kept, BottomPending = BottomPending, TopRevealed = TopRevealed,
                 CommanderCasts = new Dictionary<int, int>(CommanderCasts),
                 CreaturesDied = CreaturesDied, AttackedThisTurn = AttackedThisTurn,
-                SpellsCast = SpellsCast, NoncreatureCast = NoncreatureCast, InstantSorceryCast = InstantSorceryCast,
+                SpellsCast = SpellsCast, CastTypes = new List<string>(CastTypes), LifeLostThisTurn = LifeLostThisTurn, LandsPlayedThisTurn = LandsPlayedThisTurn, ExtraLandsThisTurn = ExtraLandsThisTurn, NoncreatureCast = NoncreatureCast, InstantSorceryCast = InstantSorceryCast,
                 DrewFromEmpty = DrewFromEmpty, CommanderDamage = new Dictionary<int, int>(CommanderDamage),
             };
         }

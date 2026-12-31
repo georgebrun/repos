@@ -363,11 +363,19 @@ namespace BreakersOfE.Views.Playtest
                 // "Target player or planeswalker" (Sarkhan the Mad's −4): no creatures.
                 bool walkersOnly = a.Effects.Where(e => e.On == EffectOn.AnyTarget).All(e => e.Text.Contains("player or planeswalker", StringComparison.OrdinalIgnoreCase));
                 m.Items.Add(Item(walkersOnly ? "A planeswalker (click it)…" : "A creature or planeswalker (click it)…", () => PickAbilityTarget(c, a, x, paid)));
-                m.Items.Add(Item("You", () => RunAbility(c, a, -1, x, paid)));
+                // A player with hexproof or shroud ("You have hexproof"): greyed, and the tip says why.
+                MenuItem PlayerItem(string label, Seat who, Action go)
+                {
+                    var why = _game.PlayerUntargetableWhy(who, Me.Index);
+                    var mi = Item(why == null ? label : label + "  (can't be targeted)", go);
+                    if (why != null) { mi.IsEnabled = false; mi.ToolTip = why; ToolTipService.SetShowOnDisabled(mi, true); }
+                    return mi;
+                }
+                m.Items.Add(PlayerItem("You", Me, () => RunAbility(c, a, -1, x, paid)));
                 foreach (var o in opponents)
                 {
                     var opp = o;
-                    m.Items.Add(Item($"{opp.Name}  ·  {opp.Life} life", () => RunAbility(c, a, opponents.Count == 1 ? -2 : Game.PlayerTarget(opp.Index), x, paid)));
+                    m.Items.Add(PlayerItem($"{opp.Name}  ·  {opp.Life} life", opp, () => RunAbility(c, a, opponents.Count == 1 ? -2 : Game.PlayerTarget(opp.Index), x, paid)));
                 }
                 m.IsOpen = true;
                 return;
@@ -441,21 +449,15 @@ namespace BreakersOfE.Views.Playtest
         /// </summary>
         private void ResolveCard(GameCard c)
         {
+            // The other player's spell or ability (Sheoldred's trigger as they draw on their turn): the table turns to them first,
+            // so it's done as theirs (their targets, their choices), the way Their Blocks turns it.
+            if (c.Seat != Me.Index && _game.Seats.Count > 1) SwitchTo(c.Seat, cover: false, "");
             if (c.IsAbilityItem) { ResolveAbilityItem(c); return; }
             var (x, y) = SpotFor(c);
             // "You may have ~ enter as a copy of any creature on the battlefield" (Clone): which one (or none: itself, a 0/0 Clone dies).
             if (!c.IsInstantOrSorceryNow && !c.FaceDown && c.PendingTarget == 0 && S.UseAbilities != AbilityUse.Off && CardRules.EntersAsCopy(c) is { } copyKind)
             {
-                var copyable = _game.Seats.SelectMany(s2 => s2.Battlefield)
-                                    .Where(o => o.MergedInto == 0 && o.Id != c.Id && (copyKind == "permanent" || Abilities.Fits(o, copyKind))).ToList();
-                GameCard? copyOf = null;
-                if (copyable.Count > 0)
-                {
-                    var dlg = new CardPickWindow(this, $"{c.ShownName}: enter as a copy", $"{c.ShownName} may enter as a copy of any {copyKind} on the battlefield. Pick it (None: it enters as itself).",
-                                                 copyable, 0, 1, caption: o => o.FaceDown ? "Face-down 2/2" : $"{o.ShownName} ({_game.Seats[o.Seat].Name})");
-                    if (dlg.ShowDialog() == true && dlg.Picked.Count > 0) copyOf = _game.FindAny(dlg.Picked[0]);
-                }
-                _game.Resolve(c, x, y, copyOf);
+                _game.Resolve(c, x, y, PickCopy(c, copyKind));
                 return;
             }
             if (!c.IsInstantOrSorceryNow || S.UseAbilities == AbilityUse.Off || c.PendingTarget != 0) { _game.Resolve(c, x, y); return; }
@@ -818,7 +820,7 @@ namespace BreakersOfE.Views.Playtest
             // it goes ahead with no target (picking none is allowed).
             if (!a.NeedsTwoTargets && System.Text.RegularExpressions.Regex.IsMatch(a.EffectText, @"\bup to one target\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) &&
                 a.Effects.FirstOrDefault(e => e.On == EffectOn.Target) is { } aimedAt &&
-                !_game.Seats.SelectMany(s => s.Battlefield).Any(o => o.MergedInto == 0 && a.TargetMismatch(o, aimedAt, Me.Index, _game.Seats, _game.ActiveSeat) == null))
+                !_game.Seats.SelectMany(s => s.Battlefield).Any(o => o.MergedInto == 0 && a.TargetMismatch(o, aimedAt, Me.Index, _game.Seats, _game.ActiveSeat, c) == null))
             {
                 _game.Note($"{c.ShownName}: nothing it can target, so no target (\"up to one\").");
                 RunAbility(c, a, 0, x, paid);
@@ -1178,6 +1180,33 @@ namespace BreakersOfE.Views.Playtest
             _game.Seats[c.Seat].ZoneOf(c) is Zone.Battlefield or Zone.Hand or Zone.Graveyard;
 
         /// <summary>An ability on the stack resolves: it leaves the stack and does what it says (its costs were paid as it was activated).</summary>
+        /// <summary>"You may have ~ enter as a copy of any creature (you control)": which one, in a window. Null: none (it enters as itself).</summary>
+        private GameCard? PickCopy(GameCard c, string copyKind)
+        {
+            bool yoursOnly = copyKind.EndsWith(" you control");
+            string kindOnly = yoursOnly ? copyKind[..^" you control".Length] : copyKind;
+            var copyable = _game.Seats.SelectMany(s2 => s2.Battlefield)
+                                .Where(o => o.MergedInto == 0 && o.Id != c.Id && (!yoursOnly || o.Seat == c.Seat) &&
+                                            (kindOnly == "permanent" || Abilities.Fits(o, kindOnly))).ToList();
+            if (copyable.Count == 0) return null;
+            var dlg = new CardPickWindow(this, $"{c.ShownName}: enter as a copy", $"{c.ShownName} may enter as a copy of any {copyKind} on the battlefield. Pick it (None: it enters as itself).",
+                                         copyable, 0, 1, caption: o => o.FaceDown ? "Face-down 2/2" : $"{o.ShownName} ({_game.Seats[o.Seat].Name})");
+            return dlg.ShowDialog() == true && dlg.Picked.Count > 0 ? _game.FindAny(dlg.Picked[0]) : null;
+        }
+
+        /// <summary>
+        /// Put a card straight onto the battlefield (searched for, from the graveyard …: not cast). A Mirror Image still
+        /// may enter as a copy, so it asks which first (and doesn't die as a 0/0).
+        /// </summary>
+        private void PutStraightOn(GameCard c)
+        {
+            var at = SpotFor(c);                                                  // a basic land onto its pile; anything else the next free spot in its lane
+            if (!c.FaceDown && S.UseAbilities != AbilityUse.Off && CardRules.EntersAsCopy(c) is { } copyKind && PickCopy(c, copyKind) is { } copyOf)
+                _game.PutAsCopy(c, copyOf, at.X, at.Y);
+            else
+                _game.Move(c, Zone.Battlefield, Place.Top, at.X, at.Y);
+        }
+
         private void ResolveAbilityItem(GameCard item)
         {
             int mark = _game.UndoMark;
@@ -1335,7 +1364,13 @@ namespace BreakersOfE.Views.Playtest
                 int score = 10;
                 string have = string.Concat((cardColors ?? "").ToUpperInvariant().Where(ch => "WUBRG".Contains(ch)).Distinct().OrderBy(ch => ch));
                 if (have == string.Concat(colors.OrderBy(ch => ch))) score += 5; else if (colors.Length > 0) return -1;
-                if (spec.With.Length > 0) score += text.Contains(spec.With.Split(' ')[0], StringComparison.OrdinalIgnoreCase) ? 4 : -3;
+                // "with haste": a token without it (a Goblin that "can't block") is a poor match, even the deck's own (it would be sick).
+                if (spec.With.Length > 0)
+                {
+                    bool hasIt = text.Contains(spec.With.TrimStart('"', '“', '\'').Split(' ')[0], StringComparison.OrdinalIgnoreCase);
+                    score += hasIt ? 4 : -8;
+                    if (!hasIt && text.Trim().Length > 0 && !text.TrimStart().StartsWith("(")) score -= 4;   // rules of another token: worse than a plain one (the table adds a keyword it lacks)
+                }
                 else if (text.Trim().Length == 0 || text.StartsWith("(")) score += 2;                 // a plain token for a plain description
                 // A two-sided token ("Vampire // Treasure") matched by its other side: a one-sided Treasure first. And a colored
                 // token for a colorless one with no size ("two Treasure tokens"): not it.

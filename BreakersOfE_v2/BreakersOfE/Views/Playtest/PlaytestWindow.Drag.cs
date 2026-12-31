@@ -224,6 +224,12 @@ namespace BreakersOfE.Views.Playtest
         /// </summary>
         private void PlayCard(GameCard c, double? x = null, double? y = null, bool faceDown = false, bool tapped = false)
         {
+            // "You can't cast creature spells", "Your opponents can't cast spells during your turn", "You can't play lands".
+            if (_game.CantCastWhy(Me, c) is { } cant)
+            {
+                MessageBox.Show(this, cant, $"{c.ShownName} can't be {(c.IsLandNow ? "played" : "cast")} now", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
             bool back = false;
             if (c.IsModal && !faceDown)
             {
@@ -269,7 +275,7 @@ namespace BreakersOfE.Views.Playtest
             // An instant or sorcery's additional costs (discard a card, sacrifice a creature …): chosen now, before the mana.
             // Cancel (or not enough to pay with): it isn't cast.
             List<(ChoiceKind Kind, int Id)>? castCosts = null;
-            if (!faceDown && S.StackFirst && S.UseAbilities == AbilityUse.Do && castFrom is Zone.Hand or Zone.Command or Zone.Exile &&
+            if (!faceDown && S.StackFirst && S.UseAbilities == AbilityUse.Do && (castFrom is Zone.Hand or Zone.Command or Zone.Exile or Zone.Library || castFrom == Zone.Graveyard && c.PlayableTurn == _game.Turn) &&
                 (back ? c.FaceType(1) : c.FaceType(0)) is var castType && (castType.Contains("Instant", StringComparison.OrdinalIgnoreCase) || castType.Contains("Sorcery", StringComparison.OrdinalIgnoreCase)))
             {
                 castCosts = AskCastCosts(c);
@@ -277,7 +283,7 @@ namespace BreakersOfE.Views.Playtest
             }
             // "Gift a card" (Dawn's Truce): the gift is promised (or not) as it's cast, not as it resolves.
             bool? gift = null;
-            if (!faceDown && S.StackFirst && S.UseAbilities == AbilityUse.Do && castFrom is Zone.Hand or Zone.Command or Zone.Exile &&
+            if (!faceDown && S.StackFirst && S.UseAbilities == AbilityUse.Do && (castFrom is Zone.Hand or Zone.Command or Zone.Exile or Zone.Library || castFrom == Zone.Graveyard && c.PlayableTurn == _game.Turn) &&
                 Abilities.ReadSpell(c.ShownText ?? "", c.ShownName).FirstOrDefault(a => a.Gift.Length > 0) is { } giftSpell)
             {
                 var r = MessageBox.Show(this,
@@ -286,7 +292,8 @@ namespace BreakersOfE.Views.Playtest
                 if (r == MessageBoxResult.Cancel) return;
                 gift = r == MessageBoxResult.Yes;
             }
-            bool playable = castFrom == Zone.Exile && c.PlayableTurn == _game.Turn;   // "you may play that card this turn" (Chandra, Flameshaper)
+            bool playable = castFrom is Zone.Exile or Zone.Graveyard && c.PlayableTurn == _game.Turn ||  // "you may play that card this turn" (Chandra, Flameshaper)
+                            castFrom == Zone.Library && _game.PlayableFromTop(Me).Any(t => t.Id == c.Id);   // "from the top of your library"
             if (!faceDown && S.AskToPay && (castFrom is Zone.Hand or Zone.Command || playable) && LaneOf(c, back) != Lane.Land &&
                 (ManaPayment.CostOf(c, back) is { Length: > 0 } printed && (printed != "{0}" || ManaPayment.CostChanges(c, back, Me, _game.Seats).Change > 0)   // {0} (Pact of Negation): nothing to pay
                  || ManaPayment.HasX(c, back) || castFrom == Zone.Command && Me.CommanderTax(c) > 0))
@@ -371,7 +378,16 @@ namespace BreakersOfE.Views.Playtest
                 if (castCosts is { Count: > 0 } && Me.Find(c.Id) is { } onStack) _game.PayCastCosts(Me, onStack, castCosts);
             }
             else if (instant && !faceDown) _game.Move(c, Zone.Graveyard);
-            else _game.Move(c, Zone.Battlefield, Place.Top, x.Value, y.Value, backUp: back, faceDown: faceDown, tapped: tapped);
+            else
+            {
+                // A land played: one a turn, more when something allows it (then it just goes); past that, asked.
+                bool landPlay = isLand && !faceDown;
+                if (landPlay && _game.LandPlayOverWhy(Me) is { } over &&
+                    MessageBox.Show(this, $"{over}.\n\nPlay {c.ShownName} anyway?", "Land for the Turn", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                    return;
+                _game.Move(c, Zone.Battlefield, Place.Top, x.Value, y.Value, backUp: back, faceDown: faceDown, tapped: tapped);
+                if (landPlay) _game.CountLandPlay(Me);
+            }
             _game.JoinUndoSince(undoMark);
             if (!isLand) _game.JoinManaBefore(undoMark);                    // the lands tapped just before it: Undo untaps them too
             _lastPlayedId = c.Id;

@@ -17,6 +17,8 @@ namespace BreakersOfE.Playtest
         public static string CostOf(GameCard c, bool back, int tax = 0, int x = 0)
         {
             string cost = BreakersOfE.Models.CardFaces.Side(BreakersOfE.Models.CardFaces.Sides(c.Card.ManaCost), back ? 1 : 0).Trim();
+            // Discarded with madness: its madness cost instead.
+            if (c.Madness && Regex.Match(c.ShownText ?? "", @"(?:^|\n)Madness ((?:\{[^}]+\})+)", RegexOptions.IgnoreCase) is { Success: true } mad) cost = mad.Groups[1].Value;
             int xs = Regex.Matches(cost, @"\{X\}", RegexOptions.IgnoreCase).Count;
             cost = Regex.Replace(cost, @"\{X\}", "", RegexOptions.IgnoreCase);
             int extra = tax + xs * Math.Max(0, x);
@@ -47,6 +49,54 @@ namespace BreakersOfE.Playtest
         {
             int change = 0;
             var why = new List<string>();
+            var all = seats as IReadOnlyList<Seat> ?? seats.ToList();
+            string spellType = spell.FaceType(back ? 1 : 0);
+            // Its own: "Affinity for artifacts", "This spell costs {1} less to cast for each attacking creature you control" (attacking creatures),
+            // and affinity given to it ("Artifact creature spells you cast have affinity for artifacts").
+            var ownLines = (spell.ShownText ?? "").Replace("\r", "").Split('\n').Select(l => Regex.Replace(l.Trim(), @"\s*\([^)]*\)", "")).ToList();
+            foreach (var p in caster.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0))
+                foreach (var gm in Regex.Matches(p.ShownText ?? "", @"(?:^|\.\s*|\n)(?<what>[A-Za-z ]*?)\s*spells you cast have (?<kw>affinity for \w+)", RegexOptions.IgnoreCase).Cast<Match>())
+                    if (SpellFits(spell, back, gm.Groups["what"].Value)) ownLines.Add(gm.Groups["kw"].Value);
+            foreach (var line in ownLines)
+            {
+                var aff = Regex.Match(line, @"^Affinity for (\w+?)s?$", RegexOptions.IgnoreCase);
+                if (aff.Success)
+                {
+                    int k = caster.Battlefield.Count(o => o.MergedInto == 0 && o.TypeNow.Contains(aff.Groups[1].Value, StringComparison.OrdinalIgnoreCase));
+                    if (k > 0) { change -= k; why.Add($"affinity for {aff.Groups[1].Value.ToLowerInvariant()}s: {{{k}}} less"); }
+                    continue;
+                }
+                var each = Regex.Match(line, @"^This spell costs \{(\d+)\} (less|more) to cast for each (.+?)\.?$", RegexOptions.IgnoreCase);
+                if (each.Success && Statics.CountOf(each.Groups[3].Value, spell, caster, all) is int cnt && cnt > 0)
+                {
+                    int d = int.Parse(each.Groups[1].Value) * cnt;
+                    bool lessOwn = each.Groups[2].Value.Equals("less", StringComparison.OrdinalIgnoreCase);
+                    change += lessOwn ? -d : d;
+                    why.Add($"{{{d}}} {(lessOwn ? "less" : "more")} ({cnt} × {each.Groups[3].Value})");
+                }
+            }
+            // "Creature spells you cast cost {1} less to cast for each 1 life your opponents have lost this turn."
+            foreach (var p in caster.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0 && !o.LostAbilities))
+                foreach (Match lm in Regex.Matches(p.ShownText ?? "", @"(?<what>[A-Za-z ]*?)\s*spells you cast cost \{(?<n>\d+)\} less to cast for each 1 life your opponents have lost this turn", RegexOptions.IgnoreCase))
+                {
+                    if (!SpellFits(spell, back, lm.Groups["what"].Value.Trim())) continue;
+                    int lost = all.Where(s => s.Index != caster.Index).Sum(s => s.LifeLostThisTurn);
+                    if (lost <= 0) continue;
+                    int d = int.Parse(lm.Groups["n"].Value) * lost;
+                    change -= d;
+                    why.Add($"{p.ShownName}: {{{d}}} less ({lost} life your opponents lost this turn)");
+                }
+            // "The first legendary creature spell you cast each turn costs {2} less to cast": none of that kind cast yet this turn.
+            foreach (var p in caster.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0))
+                foreach (Match fm in Regex.Matches(p.ShownText ?? "", @"The first (?<what>[A-Za-z ]+?) spell you cast each turn costs \{(?<n>\d+)\} less to cast", RegexOptions.IgnoreCase))
+                {
+                    string what = fm.Groups["what"].Value;
+                    if (!SpellFits(spell, back, what)) continue;
+                    if (caster.CastTypes.Any(t => TypeFits(t, what))) continue;
+                    int n1 = int.Parse(fm.Groups["n"].Value);
+                    change -= n1;
+                    why.Add($"{p.ShownName}: {{{n1}}} less (first {what} spell this turn)");
+                }
             foreach (var seat in seats)
                 foreach (var p in seat.Battlefield.Where(o => !o.FaceDown && o.MergedInto == 0))
                     foreach (var raw in (p.ShownText ?? "").Replace("\r", "").Split('\n'))
@@ -69,6 +119,25 @@ namespace BreakersOfE.Playtest
 
         private static readonly string[] ColorWords = { "white", "blue", "black", "red", "green" };
 
+        /// <summary>A cast this turn (its type line and name, as <see cref="Seat.CastTypes"/> keeps it) is of this kind ("legendary creature", "historic").</summary>
+        private static bool TypeFits(string castType, string what)
+        {
+            foreach (var w in what.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                string x = w.ToLowerInvariant();
+                bool ok = x == "historic" ? Regex.IsMatch(castType, @"\b(Artifact|Legendary|Saga)\b", RegexOptions.IgnoreCase)
+                        : castType.Contains(x, StringComparison.OrdinalIgnoreCase);
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        /// <summary>"The first historic spell you cast each turn has convoke": none of that kind cast yet this turn, and the spell is one.</summary>
+        private static bool FirstEachTurn(GameCard spell, Seat caster, string kw) =>
+            caster.Battlefield.Any(o => !o.FaceDown && o.MergedInto == 0 &&
+                Regex.Matches(o.ShownText ?? "", $@"The first (?<what>[A-Za-z ]+?) spell you cast each turn has {kw}\b", RegexOptions.IgnoreCase).Any(m =>
+                    SpellFits(spell, false, m.Groups["what"].Value) && !caster.CastTypes.Any(t => TypeFits(t, m.Groups["what"].Value))));
+
         /// <summary>"Green creature", "Noncreature", "Instant and sorcery", "" (any spell): does the spell fit?</summary>
         private static bool SpellFits(GameCard spell, bool back, string what)
         {
@@ -87,7 +156,8 @@ namespace BreakersOfE.Playtest
                     bool neg = w.StartsWith("non") && w.Length > 3;
                     string core = neg ? w[3..].TrimStart('-') : w;
                     int ci = Array.IndexOf(ColorWords, core);
-                    bool has = ci >= 0 ? colors.Contains("WUBRG"[ci])
+                    bool has = core == "historic" ? Regex.IsMatch(type, @"\b(Artifact|Legendary|Saga)\b", RegexOptions.IgnoreCase)
+                             : ci >= 0 ? colors.Contains("WUBRG"[ci])
                              : core == "colorless" ? colors.Length == 0
                              : core is "multicolored" ? colors.Length > 1
                              : core is "monocolored" ? colors.Length == 1
@@ -111,7 +181,7 @@ namespace BreakersOfE.Playtest
                 Regex.Matches(o.ShownText ?? "", $@"\b(?:(\w+(?: \w+)?) )?spells you cast have {kw}\b", RegexOptions.IgnoreCase).Any(m =>
                     !m.Groups[1].Success || m.Groups[1].Value.Length == 0 || Abilities.Fits(spell, m.Groups[1].Value) ||
                     Regex.IsMatch(m.Groups[1].Value, @"^(white|blue|black|red|green)$", RegexOptions.IgnoreCase) && ColorsOf(spell).Contains(ColorLetter(m.Groups[1].Value))));
-            return (Own("Convoke") || Given("convoke"), Own("Improvise") || Given("improvise"));
+            return (Own("Convoke") || Given("convoke") || FirstEachTurn(spell, caster, "convoke"), Own("Improvise") || Given("improvise") || FirstEachTurn(spell, caster, "improvise"));
         }
 
         private static char ColorLetter(string word) => word.ToLowerInvariant() switch { "white" => 'W', "blue" => 'U', "black" => 'B', "red" => 'R', _ => 'G' };

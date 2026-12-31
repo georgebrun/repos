@@ -43,6 +43,44 @@ namespace BreakersOfE.ViewModels
         /// </summary>
         public IReadOnlyList<object> AllRows => _allRows;
 
+        // ── Settings → Hidden sets ─────────────────────────────────────
+        private string _tag = "";
+        private const string DeckTag = "Deck";          // an opened deck (LoadRows): every card shows
+        private List<object>? _visible;
+        private object? _visibleFor;
+        private int _visibleVersion = -1;
+
+        /// <summary>
+        /// Show hidden sets anyway while this says so (the page's set browser
+        /// and a set opened from it). Null: never.
+        /// </summary>
+        public System.Func<bool>? ShowHiddenWhen { get; set; }
+
+        /// <summary>
+        /// The rows the grid, gallery, searches and filter lists work on: the
+        /// whole table, less the hidden sets' rows on Card Pool tables (a
+        /// collection, deck, Trade Binder … keeps every row).
+        /// </summary>
+        public IReadOnlyList<object> VisibleRows
+        {
+            get
+            {
+                bool showAll = _tag == DeckTag || !IsPoolTag(_tag) || !Services.HiddenSets.Any || ShowHiddenWhen?.Invoke() == true;
+                if (showAll) return _allRows;
+                if (_visible == null || !ReferenceEquals(_visibleFor, _allRows) ||
+                    _visibleVersion != Services.HiddenSets.Version)
+                {
+                    _visible = Services.HiddenSets.Visible(_allRows);
+                    _visibleFor = _allRows;
+                    _visibleVersion = Services.HiddenSets.Version;
+                }
+                return _visible;
+            }
+        }
+
+        /// <summary>Rows of this table left out because their set is hidden.</summary>
+        public int HiddenRowCount => _allRows.Count - VisibleRows.Count;
+
         [ObservableProperty]
         private IEnumerable items = System.Array.Empty<object>();
 
@@ -231,6 +269,7 @@ namespace BreakersOfE.ViewModels
                 {
                     if (generation != _loadGeneration) return;   // a newer load is on its way
                     _allRows = rows;
+                    _tag = tag;
                     _label = label;
                     IsLoading = false;
 
@@ -240,12 +279,16 @@ namespace BreakersOfE.ViewModels
                         IsEmpty = true;
                         EmptyMessage = IsOnlineCollectionTag(tag)
                             ? "Nothing here yet.\n\nAdd cards with Edit → Online → Collection." :
-                            tag.StartsWith("Coll") || tag is Services.CollectionEditService.BinderTable or Services.CollectionEditService.WantTable
-                            ? "Nothing here yet." :
+                            tag == Services.CollectionEditService.BinderTable
+                            ? "Nothing here yet.\n\nPut cards in it with Edit → Lists → Collection → Trade Binder." :
+                            tag == Services.CollectionEditService.WantTable
+                            ? "Nothing here yet.\n\nAdd cards with Edit → Lists → Pool → Want List." :
+                            tag.StartsWith("Coll")
+                            ? "Nothing here yet.\n\nAdd cards with Edit → Pool → Collection." :
                             "No cards in this pool yet.\n\n" +
                             "Use \"Update Database\" (bottom-left) to download " +
                             "the card data from Scryfall.";
-                        StatusText = "0 cards";
+                        StatusText = $"0 {label}";            // "0 trade binder rows", like the filled tables
                     }
                     else
                     {
@@ -264,6 +307,7 @@ namespace BreakersOfE.ViewModels
         {
             Title = title;
             _allRows = rows;
+            _tag = DeckTag;
             _label = label;
             IsLoading = false;
             IsEmpty = rows.Count == 0;
@@ -281,7 +325,7 @@ namespace BreakersOfE.ViewModels
 
         /// <summary>Distinct values for a column, cascaded by other active filters.</summary>
         public List<string> DistinctValuesFor(string columnName, string propertyName) =>
-            Filters.DistinctValuesFor(columnName, propertyName, _allRows);
+            Filters.DistinctValuesFor(columnName, propertyName, VisibleRows);
 
         /// <summary>Recompute Items from the full table using active filters.</summary>
         /// <summary>
@@ -298,16 +342,19 @@ namespace BreakersOfE.ViewModels
 
         public void ApplyFilters()
         {
-            var filtered = Filters.Apply(_allRows);
+            var rows = VisibleRows;
+            var filtered = Filters.Apply(rows);
             string note = StatusNote?.Invoke(filtered) ?? "";
             if (ExtraFilter != null)
                 filtered = filtered.Where(ExtraFilter).ToList();
             Items = filtered;
 
+            int hidden = _allRows.Count - rows.Count;
+            string hiddenNote = hidden > 0 ? $"   ·   {hidden:N0} in hidden sets (Settings → Hidden sets)" : "";
             if (Filters.HasActiveFilters || ExtraFilter != null)
-                StatusText = $"{filtered.Count:N0} of {_allRows.Count:N0} {_label}  (filtered)" + note;
+                StatusText = $"{filtered.Count:N0} of {rows.Count:N0} {_label}  (filtered)" + note + hiddenNote;
             else
-                StatusText = $"{_allRows.Count:N0} {_label}" + note;
+                StatusText = $"{rows.Count:N0} {_label}" + note + hiddenNote;
         }
 
         private static string TitleFor(string tag) => tag switch

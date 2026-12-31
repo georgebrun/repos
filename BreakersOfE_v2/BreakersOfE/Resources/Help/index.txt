@@ -39,6 +39,7 @@ Looking at Cards
   columns-and-layout.md
   card-details.md
   sets.md
+  hidden-sets.md
   statistics.md
 
 Your Cards

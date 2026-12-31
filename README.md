@@ -25,11 +25,13 @@ Breakers of E (BoE) keeps track of every Magic card that exists, the cards you o
 - **MTGO and Arena** cards in their own tables (MTGO prices in tix)
 - **Non-Foil, Foil and Etched** as real finishes, each with its own price
 - **Update Database**: card data, prices, set and mana symbols, rulings, Scryfall's card tags, Commander Spellbook's combos and EDHREC's salt scores in one click, or prices only
+- **Hidden sets**: leave out the sets you'll never collect (whole releases, whole sections, or one set of a release) for fewer hits; nothing is deleted, and your own cards always show
 
 ### Sets
 - Every release as a tile, with how much of it you own: the set together with its Commander decks, promos, tokens, art series and more
 - A release's page shows each part with its own completion; open one for its cards, with **Missing Only** and the cards you don't own dimmed
 - **Set Completion**: every set's progress, value and what's missing
+- Hidden sets wait greyed in their own section at the end; right-click a tile to hide or show it
 
 <p align="center">
   <img src="docs/images/sets.png" width="49%" alt="The Sets page: releases as tiles with owned counts">
@@ -109,6 +111,7 @@ Breakers of E (BoE) keeps track of every Magic card that exists, the cards you o
 - Shuffle, draw and mulligan; play lands and spells, paying with the lands and mana sources you tap
 - Combat with attackers and blockers, tokens (with their pictures, or a printed-slip look when there's none), counters on the art, emblems, the command zone, graveyard and exile
 - Many cards' abilities are done for you: targets, damage, counters, searches, reveals, tokens, end-step and upkeep triggers; others show as reminders with a **▶ Do it** button
+- Combat and targeting rules: protection, hexproof, shroud, ward, fear, intimidate, shadow, skulk, landwalk, block restrictions, wither and infect, extra land plays
 - **Undo** takes back any move, untapping the lands you paid with
 - Each player has their own name, badge, sleeves and playmat
 - **Still being built:** not every card works yet. A note on the table says so, and anything it misses can be done by hand from the card's menu

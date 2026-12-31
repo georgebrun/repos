@@ -233,6 +233,12 @@ namespace BreakersOfE.Views.Pages
             };
             Unloaded += (_, _) => Services.CardViewModeService.ModeChanged -= OnCardViewModeChanged;
 
+            // Settings → Hidden sets: Card Pool tables leave them out; the Sets
+            // page (and a set opened from it) shows them when it's set to.
+            _vm.ShowHiddenWhen = () => _inSetsContext && Services.AppSettingsService.Current.SetsShowHidden;
+            Loaded += (_, _) => HiddenSetsOnLoaded();
+            Unloaded += (_, _) => Services.HiddenSets.Changed -= OnHiddenSetsChanged;
+
             // Legality columns are built in code (22 formats), then every
             // column's default is remembered for the per-table layouts.
             AddLegalityColumns();
@@ -379,13 +385,7 @@ namespace BreakersOfE.Views.Pages
 
             // Set browser: first time data is available for this pool
             if (_viewMode == PoolViewMode.Sets && _setTiles == null)
-            {
-                BuildSetTilesIfNeeded();
-                RebuildSetRows();
-                _vm.Title = SetsTitle();
-                _vm.StatusText = SetsStatus();
-                UpdateBackButton();
-            }
+                ShowSetTiles(scrollToTop: false);
 
             // Filters panel: this table's lists and settings; Sort list in step.
             SyncFilterPanel();

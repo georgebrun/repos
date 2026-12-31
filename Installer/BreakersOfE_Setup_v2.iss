@@ -14,7 +14,7 @@
 ; ============================================================
 
 #define AppName      "Breakers of E"
-#define AppVersion   "2.2.1"
+#define AppVersion   "2.2.2"
 #define AppPublisher "Breakers Of E"
 #define AppExeName   "BreakersOfE.exe"
 #define AppURL       ""

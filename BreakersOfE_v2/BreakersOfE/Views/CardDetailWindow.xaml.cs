@@ -222,7 +222,7 @@ namespace BreakersOfE.Views
             Add("Foil", FoilBrush, points.Select(p => p.UsdFoil).ToList());
             Add("Etched", EtchedBrush, points.Select(p => p.UsdEtched).ToList());
 
-            PriceChart.SetData(labels, series);
+            PriceChart.SetData(labels, series, points.Select(p => p.Date).ToList());   // spaced by date
             PriceChart.Visibility = series.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
             string since = points.Count > 1 ? $"   (since {points[0].Date:yyyy-MM-dd})" : "";

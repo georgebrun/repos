@@ -6,7 +6,7 @@ Many tokens have another token printed on the back: Commander decks have had the
 ## Adding a two-sided token
 1. In **Edit → Pool → Collection → Tokens**, find the token in the pool (on top) and add it as usual: [Enter], [Shift+Enter], or **Add Non-Foil / Add Foil**.
 2. The **Other Side** window lists the card pool's tokens of that release (all its token sets). Untick the release box to see every token; **Find** narrows the list.
-3. Pick the token on the back and click **Add to Collection** (or double-click it). The card goes in as one row: **Officer // Treasure**, in the language and condition you chose, and a finish both sides come in.
+3. Pick the token on the back (its picture shows on the right) and click **Add to Collection** (or double-click it). The card goes in as one row: **Officer // Treasure**, in the language and condition you chose, and a finish both sides come in.
 4. No other side: **Single-Sided** ([Enter]). **Cancel** ([Esc]) adds nothing.
 
 Tokens released before Dark Ascension (February 2012, the first two-sided tokens) don't ask. Adding more of a token you've paired before opens with the same other side picked. Adding several selected tokens at once doesn't ask: pair them afterwards.
@@ -21,7 +21,7 @@ Tokens released before Dark Ascension (February 2012, the first two-sided tokens
 A deck holds a two-sided card as one token line, **Officer // Treasure**, and claims it from the card's row, like any card. At the playtest table it's one token you turn over.
 
 ## Making and taking apart two-sided cards
-- Select a single token row and click **Two-Sided…** (or right-click → **Other Side…**), then pick the token on its back. **Pair** makes that many two-sided cards: the copies come off the token's row and, when you have free single copies of the back, off that row too (else the back comes from the card pool). Copies in decks stay as they are.
+- Select a single token row and click **Two-Sided…** (or right-click → **Other Side…**), then pick the token on its back (its picture shows on the right). **Pair** makes that many two-sided cards: the copies come off the token's row and, when you have free single copies of the back, off that row too (else the back comes from the card pool). Copies in decks stay as they are.
 - Right-click a two-sided card → **Unpair** takes Qty of its free copies apart: each side goes back to a single row of its own.
 - [Ctrl+Z] puts either one back.
 

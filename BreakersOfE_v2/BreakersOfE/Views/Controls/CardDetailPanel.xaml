@@ -20,7 +20,12 @@
         </Style>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <Grid>
+    <!-- No card picked: a hint, not empty labels -->
+    <TextBlock x:Name="EmptyHint" Text="Pick a card to see its details here."
+               Margin="4,8,4,0" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed"
+               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+    <ScrollViewer x:Name="DetailScroll" VerticalScrollBarVisibility="Auto">
         <StackPanel x:Name="DetailPanel">
 
             <!-- Card image -->
@@ -117,4 +122,5 @@
 
         </StackPanel>
     </ScrollViewer>
+    </Grid>
 </UserControl>

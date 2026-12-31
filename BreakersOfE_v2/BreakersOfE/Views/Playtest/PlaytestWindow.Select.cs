@@ -142,6 +142,8 @@ namespace BreakersOfE.Views.Playtest
                     if (PileOf(c) is { Count: > 1 } pile) TapOne(pile); else ToggleTap(c);
                     break;
                 case Zone.Library: if (Me.TopRevealed && Me.Library.FirstOrDefault()?.Id == c.Id) PlayCard(c); break;
+                case Zone.Graveyard when c.PlayableTurn == _game.Turn:
+                case Zone.Exile when c.PlayableTurn == _game.Turn: PlayCard(c); break;   // marked playable this turn: played as from the hand
                 case Zone.Graveyard: OpenBrowser(Zone.Graveyard); break;
                 case Zone.Exile: OpenBrowser(Zone.Exile); break;
                 case Zone.Stack:

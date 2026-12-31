@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Windows.Media;
 
@@ -60,7 +61,34 @@ namespace BreakersOfE.ViewModels
 
         public string ToolTipText =>
             $"{Name}" + (HasPartsText ? $" ({PartsText})" : "") +
-            $"\nOwned {OwnedText} ({CompletionText})\n{(IsRelease ? "Release" : "Set")} value {TotalValueText} · Missing {MissingValueText}";
+            $"\nOwned {OwnedText} ({CompletionText})\n{(IsRelease ? "Release" : "Set")} value {TotalValueText} · Missing {MissingValueText}" +
+            (IsHidden ? "\nHidden: left out of the Card Pool's lists and searches (right-click → Show)"
+             : IsPartlyHidden ? "\nSome parts hidden (open it to see which)" : "");
+
+        // ── Settings → Hidden sets ────────────────────────────────────────
+        /// <summary>Every code of this tile: a release's parts, or the set itself.</summary>
+        public IEnumerable<string> AllCodes => IsRelease ? Parts.Select(p => p.Code) : new[] { Code };
+
+        /// <summary>Hidden (a release: all its parts are).</summary>
+        public bool IsHidden => IsRelease ? Parts.All(p => Services.HiddenSets.IsHidden(p.Code)) : Services.HiddenSets.IsHidden(Code);
+
+        /// <summary>A release with some of its parts hidden, not all.</summary>
+        public bool IsPartlyHidden => IsRelease && !IsHidden && Parts.Any(p => Services.HiddenSets.IsHidden(p.Code));
+
+        /// <summary>"Hidden" / "Some hidden" in the tile's corner, or "".</summary>
+        public string HiddenText => IsHidden ? "Hidden" : IsPartlyHidden ? "Some hidden" : "";
+        public bool HasHiddenText => IsHidden || IsPartlyHidden;
+
+        /// <summary>The hidden sets changed: re-read the hidden bindings (a release's parts too).</summary>
+        public void RefreshHidden()
+        {
+            foreach (var p in Parts) p.RefreshHidden();
+            OnPropertyChanged(nameof(IsHidden));
+            OnPropertyChanged(nameof(IsPartlyHidden));
+            OnPropertyChanged(nameof(HiddenText));
+            OnPropertyChanged(nameof(HasHiddenText));
+            OnPropertyChanged(nameof(ToolTipText));
+        }
 
         public string YearText => ReleasedAt.Length >= 4 ? ReleasedAt[..4] : "";
 

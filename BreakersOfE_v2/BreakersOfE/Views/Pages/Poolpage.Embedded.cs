@@ -220,9 +220,34 @@ namespace BreakersOfE.Views.Pages
         private void DetailSplitter_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e) =>
             Services.GridLayoutService.SetNumber("View:DetailWidth", DetailColumn.ActualWidth);
 
+        /// <summary>
+        /// View pages: the card panel shows with cards (grid, gallery) and is
+        /// taken off the Sets and Decks browsers, which have no card to show.
+        /// The Edit pages never have it here (their own panel).
+        /// </summary>
+        private void ShowCardPanel(bool show)
+        {
+            if (_layoutPrefix.Length > 0) return;                 // embedded: no card panel
+            bool shown = Detail.Visibility == Visibility.Visible;
+            if (show == shown) return;
+            Detail.Visibility = DetailSplitter.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            if (show)
+            {
+                DetailColumn.MinWidth = 180;
+                DetailColumn.Width = new GridLength(240);
+                RestoreDetailWidth();
+            }
+            else
+            {
+                DetailColumn.MinWidth = 0;
+                DetailColumn.Width = new GridLength(0);
+            }
+        }
+
         private void RestoreDetailWidth()
         {
             if (_layoutPrefix.Length > 0) return;                 // embedded: no card panel
+            if (Detail.Visibility != Visibility.Visible) return;  // a browser (Sets, Decks): no panel now
             if (Services.GridLayoutService.GetNumber("View:DetailWidth") is double w && w >= DetailColumn.MinWidth)
                 DetailColumn.Width = new GridLength(Math.Min(w, DetailColumn.MaxWidth));
         }

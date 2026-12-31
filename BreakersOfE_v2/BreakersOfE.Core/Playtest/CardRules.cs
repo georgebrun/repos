@@ -20,9 +20,10 @@ namespace BreakersOfE.Playtest
         public static string? EntersAsCopy(GameCard c)
         {
             var m = System.Text.RegularExpressions.Regex.Match(c.ShownText ?? "",
-                @"\bYou may have (?:~|this \w+|" + System.Text.RegularExpressions.Regex.Escape(c.ShownName) + @") enter(?: the battlefield)? as a copy of (?:any|a|an) (?:other )?(creature|artifact|enchantment|permanent|land|planeswalker)",
+                @"\bYou may have (?:~|this \w+|" + System.Text.RegularExpressions.Regex.Escape(c.ShownName) + @") enter(?: the battlefield)? as a copy of (?:any|a|an) (?:other )?((?:creature|artifact|enchantment|permanent|land|planeswalker)(?: or (?:creature|artifact|enchantment|land|planeswalker))?)(?: (you control))?",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            return m.Success ? m.Groups[1].Value.ToLowerInvariant() : null;
+            // "any artifact or creature", "a creature or planeswalker you control".
+            return m.Success ? m.Groups[1].Value.ToLowerInvariant() + (m.Groups[2].Success ? " you control" : "") : null;
         }
 
         private const RegexOptions I = RegexOptions.IgnoreCase;
@@ -49,7 +50,7 @@ namespace BreakersOfE.Playtest
             var list = new List<(string, int)>();
             foreach (var l in Lines(c))
             {
-                var m = Regex.Match(l, $@"^~ enters (?:the battlefield )?(?:tapped )?(?:and [^.]*? )?with {Num} (\S+(?: \w+)?) counters? on it", I);
+                var m = Regex.Match(l, $@"^(?:~|This (?:artifact|creature|enchantment|land|permanent|Vehicle|Spacecraft)) enters (?:the battlefield )?(?:tapped )?(?:and [^.]*? )?with {Num} (\S+(?: \w+)?) counters? on it", I);
                 if (!m.Success || Regex.IsMatch(l[..m.Index], @"\b(if|unless)\b", I)) continue;
                 int n = Abilities.Number(m.Groups[1].Value) ?? 0;
                 if (n < 0) n = x;

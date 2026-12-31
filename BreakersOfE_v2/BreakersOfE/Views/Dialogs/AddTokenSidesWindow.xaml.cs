@@ -117,8 +117,24 @@ namespace BreakersOfE.Views.Dialogs
         private void ChoiceGrid_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
         {
             BtnAdd.IsEnabled = ChoiceGrid.SelectedItem is TokenChoice;
+            ShowPick(ChoiceGrid.SelectedItem as TokenChoice);
             if (ChoiceGrid.SelectedItem is TokenChoice c)
                 StatusText.Text = $"Other side: {c.Name} ({c.SetCode} #{c.Number}). Add to Collection adds the two-sided card (one row).";
+        }
+
+        // The picked token's picture (the back of the card). A newer pick wins.
+        private int _picVersion;
+        private void ShowPick(TokenChoice? c)
+        {
+            int v = ++_picVersion;
+            if (c == null)
+            {
+                PickPicture.Source = null;
+                PickName.Text = "Pick a token to see it.";
+                return;
+            }
+            PickName.Text = $"{c.Name} ({c.SetCode} #{c.Number})";
+            _ = CardPictures.ShowAsync(PickPicture, c.Card.ScryfallId, c.Card.ImageNormalUrl, null, () => v == _picVersion);
         }
 
         private void ChoiceGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)

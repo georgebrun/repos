@@ -98,6 +98,22 @@
                 </StackPanel>
             </Border>
 
+            <!-- ═══ HIDDEN SETS ═══ -->
+            <Border Style="{StaticResource Section}">
+                <StackPanel>
+                    <TextBlock Text="Hidden sets" Style="{StaticResource SectionTitle}"/>
+                    <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                               Text="Sets you'll never collect (Alpha and Beta, the Un-sets, World Championship decks …): left out of the Card Pool's tables and searches and the Edit pages' card lists, so you get fewer hits. Nothing is deleted: decks, imports and prices still know them, and your collection, decks and Trade Binder show every card you have. The Sets page shows them greyed (right-click a tile there to hide or show it)."/>
+                    <TextBlock x:Name="HiddenSetsText" Style="{StaticResource Hint}"/>
+                    <WrapPanel>
+                        <Button Content="Choose Hidden Sets…" Padding="10,4" Margin="0,0,8,0" Click="BtnHiddenSets_Click"
+                                ToolTip="Tick the sets and releases to hide, by section (Un-Sets, Promos …) or one at a time"/>
+                        <Button x:Name="BtnShowAllSets" Content="Show All Sets" Padding="10,4" Click="BtnShowAllSets_Click"
+                                ToolTip="Hide nothing"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
             <!-- ═══ CARD PICTURES ═══ -->
             <Border Style="{StaticResource Section}">
                 <StackPanel>

@@ -8,7 +8,7 @@ namespace BreakersOfE.Services
     /// </summary>
     public static class AppInfo
     {
-        /// <summary>The program's version ("2.2.1"), from the program itself (BreakersOfE.exe), not from this library.</summary>
+        /// <summary>The program's version ("2.2.2"), from the program itself (BreakersOfE.exe), not from this library.</summary>
         public static string Version
         {
             get
@@ -18,7 +18,7 @@ namespace BreakersOfE.Services
             }
         }
 
-        /// <summary>"BreakersOfE/2.2.1 (+https://github.com/georgebrun/repos)".</summary>
+        /// <summary>"BreakersOfE/2.2.2 (+https://github.com/georgebrun/repos)".</summary>
         public static string UserAgent => $"BreakersOfE/{Version} (+https://github.com/georgebrun/repos)";
     }
 }

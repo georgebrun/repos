@@ -24,8 +24,8 @@ namespace BreakersOfE.Views.Playtest
         /// <summary>Ask for the card to attach to (or mutate onto); the next click on the battlefield answers. Esc cancels.</summary>
         private void StartPick(GameCard c, PickKind kind, bool back = false)
         {
-            // An ability's target can be on either side of the table; attaching and mutating stay on yours.
-            var field = kind == PickKind.Ability ? _game.Seats.SelectMany(s => s.Battlefield) : Me.Battlefield;
+            // An ability's target, or what an Aura goes on, can be on either side of the table; Equipment and mutating stay on yours.
+            var field = kind == PickKind.Ability || kind == PickKind.Attach && c.IsAura ? _game.Seats.SelectMany(s => s.Battlefield) : Me.Battlefield;
             if (!field.Any(o => (kind == PickKind.Ability || o.Id != c.Id) && o.MergedInto == 0 && (kind != PickKind.Mutate || o.IsCreatureNow)))
             {
                 System.Windows.MessageBox.Show(this, kind == PickKind.Mutate ? "There's no creature on the battlefield to mutate onto."
@@ -79,7 +79,7 @@ namespace BreakersOfE.Views.Playtest
                 // A target the card can't have ("Exile target creature with power 3 or greater" and a 2/2): say so; your call.
                 bool secondClick = pa.Ability.NeedsTwoTargets && _firstTarget != 0;
                 if (pa.Ability.Effects.FirstOrDefault(e => e.On is EffectOn.Target or EffectOn.AnyTarget && e.Second == secondClick) is { } aimed &&
-                    pa.Ability.TargetMismatch(target, aimed, Me.Index, _game.Seats, _game.ActiveSeat) is { } why &&
+                    pa.Ability.TargetMismatch(target, aimed, Me.Index, _game.Seats, _game.ActiveSeat, c) is { } why &&
                     System.Windows.MessageBox.Show(this, $"{why}.\n\nTarget it anyway?", "Not a Legal Target?", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
                 {
                     StartPick(c, PickKind.Ability);                                              // pick again
@@ -99,6 +99,14 @@ namespace BreakersOfE.Views.Playtest
                 return;
             }
             if (c == null || c.Id == target.Id) { Render(); return; }
+            // An Aura cast onto it (it targets), or anything it has protection from: say so; your call.
+            if (p.Kind != PickKind.Mutate &&
+                ((Me.ZoneOf(c) == Zone.Hand && c.IsAura ? Keywords.UntargetableWhy(target, c, Me.Index, _game.Seats, _game.ActiveSeat) : null) ?? _game.AttachBlockedWhy(c, target)) is { } blocked &&
+                System.Windows.MessageBox.Show(this, $"{blocked}.\n\nAttach it anyway?", "Not a Legal Target?", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            {
+                StartPick(c, p.Kind, p.Back);                                                    // pick again
+                return;
+            }
             if (p.Kind == PickKind.Mutate) MutateOnto(c, target, p.Back);
             else AttachTo(c, target, p.Back);
         }
@@ -262,7 +270,7 @@ namespace BreakersOfE.Views.Playtest
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
                     if (FanLayer.Children.Count > 0 && FanLayer.Children[0] is UIElement f && f.IsMouseOver) return;
-                    if (_fanHostId == 0) return;
+                    if (_fanHostId == 0 || _openMenu != null) return;         // its menu took the mouse: the fan stays while it's open
                     _fanHostId = 0;
                     Render();
                 }), System.Windows.Threading.DispatcherPriority.Input);
@@ -307,6 +315,7 @@ namespace BreakersOfE.Views.Playtest
                 : two && _firstTarget == 0 ? $"{c.ShownName}: click your creature first."
                 : two ? $"{c.ShownName}: now click the creature it {(fights ? "fights" : "deals damage to")} (either side of the table)."
                 : p.Kind == PickKind.Ability ? $"Click the target for {c.ShownName}: {pa?.Ability.Label} (either side of the table)"
+                : c.IsAura ? $"Click the card to attach {c.ShownName} to (either side of the table)."
                 : $"Click the card to attach {c.ShownName} to.";
             MulliganInfo.Text = _spread is { Count: > 0 } ? "Done when you have them all; Esc, or Cancel, to stop." : "Esc, or Cancel, to stop.";
             if (_spread is { Count: > 0 })

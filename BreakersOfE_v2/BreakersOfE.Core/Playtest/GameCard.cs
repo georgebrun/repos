@@ -160,7 +160,9 @@ namespace BreakersOfE.Playtest
         }
 
         /// <summary>"Loses all abilities until end of turn" (Humble): its abilities are greyed out until the turn ends.</summary>
-        public bool LostAbilities => TempKeywords.Contains(LostAll);
+        public bool LostAbilities => TempKeywords.Contains(LostAll) || StaticLostAll;
+        /// <summary>Lost all abilities to a card on the battlefield ("Creatures lose all abilities"), counted again each time the table refreshes.</summary>
+        public bool StaticLostAll { get; set; }
         public const string LostAll = "Lost all abilities";
 
         /// <summary>Its owner, when another player controls it (Gix's free cards); -1: the player it sits with owns it.</summary>
@@ -227,8 +229,25 @@ namespace BreakersOfE.Playtest
             string.Join(" · ", Counters.Where(c => c.Value > 0).Select(c => $"{c.Key} ×{c.Value}"));
 
         /// <summary>Everything that changed during play goes back to how a card is printed (it left the battlefield).</summary>
+        /// <summary>Abilities it gained for good ("This Saga gains "{T}: Add {C}.""): one per line, read as its own text. Empty: none.</summary>
+        public string Gained { get; set; } = "";
+
+        /// <summary>"As this enters, choose a card name": the name chosen. Empty: none.</summary>
+        public string ChosenName { get; set; } = "";
+
+        /// <summary>"As this Aura enters, choose a color": "Blue". Empty: none. Read in its text for "the chosen color".</summary>
+        public string ChosenColor { get; set; } = "";
+
+        /// <summary>Discarded with madness: in exile, castable for its madness cost (<see cref="ManaPayment.CostOf"/> asks that instead).</summary>
+        public bool Madness { get; set; }
+
         public void Reset()
         {
+            Gained = "";
+            ChosenName = "";
+            ChosenColor = "";
+            Madness = false;
+            StaticLegendary = false;
             Tapped = false;
             BackUp = false;
             FaceDown = false;
@@ -258,6 +277,10 @@ namespace BreakersOfE.Playtest
             CostsPaid = false;
             SacPower = SacToughness = 0;
             ColorNow = "";
+            ExiledWith = 0;
+            StaticPower = StaticToughness = 0;
+            AttachedPower = AttachedToughness = 0;                     // off the battlefield: no Equipment's +1/+1 left on its P/T
+            StaticFrom = new List<string>();
         }
 
         /// <summary>The rules text of the face that's up.</summary>
@@ -267,7 +290,9 @@ namespace BreakersOfE.Playtest
             {
                 var sides = CardFaces.TextSides(Card.OracleText);
                 int s = BackUp ? 1 : 0;
-                return s < sides.Length ? sides[s] : sides[0];
+                string text = s < sides.Length ? sides[s] : sides[0];
+                if (ChosenColor.Length > 0) text = text.Replace("the chosen color", ChosenColor.ToLowerInvariant());   // "protection from the chosen color"
+                return Gained.Length > 0 ? text + "\n" + Gained : text;
             }
         }
 
@@ -312,21 +337,39 @@ namespace BreakersOfE.Playtest
         public string Animated { get; set; } = "";
 
         /// <summary>The type line now: as printed, plus "Creature — Elemental" while it's been made a creature.</summary>
-        public string TypeNow => FaceDown ? "Creature" : Animated.Length == 0 ? FaceType(BackUp ? 1 : 0)
+        public string TypeNow => (StaticLegendary && !FaceDown && !FaceType(BackUp ? 1 : 0).Contains("Legendary", StringComparison.OrdinalIgnoreCase) ? "Legendary " : "") + TypeBase;
+
+        private string TypeBase => FaceDown ? "Creature" : Animated.Length == 0 ? FaceType(BackUp ? 1 : 0)
             : FaceType(BackUp ? 1 : 0) + " Creature" + (Animated.Split('|') is { Length: > 1 } ap && ap[1].Length > 0 ? " — " + ap[1] : "");
 
+        /// <summary>Legendary because of a card on the battlefield ("All nonland permanents are legendary"), counted again each refresh.</summary>
+        public bool StaticLegendary { get; set; }
+
         private int? AnimatedPart(int i) =>
-            Animated.Length > 0 && Animated.Split('|')[0].Split('/') is { Length: 2 } pt && int.TryParse(pt[i], out int v) ? v : null;
+            Animated.Length > 0 && Animated.Split('|')[0].Split('/') is { Length: 2 } pt && int.TryParse(pt[i], out int v) ? v
+            : StaticBase.Split('/') is { Length: 2 } sb && int.TryParse(sb[i], out int b) ? b : null;
+
+        /// <summary>Base power and toughness from an Aura on it ("Enchanted creature is … with base power and toughness 0/1"): "0/1". Empty: none.</summary>
+        public string StaticBase { get; set; } = "";
 
         /// <summary>Toughness now, with +1/+1 and -1/-1 counters and until-end-of-turn changes (a printed * as the table counted it; null when it couldn't).</summary>
-        public int? ToughnessNow => FaceDown ? 2 + CounterBoost(1) + ToughnessMod + AttachedToughness : (AnimatedPart(1) ?? Printed(Card.Toughness) ?? WithStar(Card.Toughness, StarToughness)) is int n ? n + CounterBoost(1) + ToughnessMod + AttachedToughness : null;
+        public int? ToughnessNow => FaceDown ? 2 + CounterBoost(1) + ToughnessMod + AttachedToughness + StaticToughness : (AnimatedPart(1) ?? Printed(Card.Toughness) ?? WithStar(Card.Toughness, StarToughness)) is int n ? n + CounterBoost(1) + ToughnessMod + AttachedToughness + StaticToughness : null;
 
         /// <summary>Power now, the same way.</summary>
-        public int? PowerNow => FaceDown ? 2 + CounterBoost(0) + PowerMod + AttachedPower : (AnimatedPart(0) ?? Printed(Card.Power) ?? WithStar(Card.Power, StarPower)) is int n ? n + CounterBoost(0) + PowerMod + AttachedPower : null;
+        public int? PowerNow => FaceDown ? 2 + CounterBoost(0) + PowerMod + AttachedPower + StaticPower : (AnimatedPart(0) ?? Printed(Card.Power) ?? WithStar(Card.Power, StarPower)) is int n ? n + CounterBoost(0) + PowerMod + AttachedPower + StaticPower : null;
 
         /// <summary>What its Auras and Equipment give it ("Enchanted creature gets +1/+1", a Monster Role), counted by the table.</summary>
         public int AttachedPower { get; set; }
         public int AttachedToughness { get; set; }
+
+        /// <summary>What the table's lords and anthems give it now ("Other Goblins you control get +1/+1"), counted by the table (<see cref="Statics"/>).</summary>
+        /// <summary>In exile because of this card ("exile … until ~ leaves the battlefield"): its id. 0: not.</summary>
+        public int ExiledWith { get; set; }
+
+        public int StaticPower { get; set; }
+        public int StaticToughness { get; set; }
+        /// <summary>Which cards give it that ("Goblin Chieftain +1/+1"), for its tip.</summary>
+        public List<string> StaticFrom { get; set; } = new();
 
         /// <summary>A printed * (Tarmogoyf's "*/1+*", a Lhurgoyf's "*/*") as the table counted it from its rules text (<see cref="Stars"/>): null when it couldn't.</summary>
         public int? StarPower { get; set; }
@@ -373,7 +416,7 @@ namespace BreakersOfE.Playtest
         }
 
         /// <summary>Power and toughness differ from what's printed (counters or until-end-of-turn changes).</summary>
-        public bool PowerToughnessChanged => IsCreatureNow && (CounterBoost(0) != 0 || CounterBoost(1) != 0 || AttachedPower != 0 || AttachedToughness != 0 || PowerMod != 0 || ToughnessMod != 0);
+        public bool PowerToughnessChanged => IsCreatureNow && (CounterBoost(0) != 0 || CounterBoost(1) != 0 || AttachedPower != 0 || AttachedToughness != 0 || StaticPower != 0 || StaticToughness != 0 || PowerMod != 0 || ToughnessMod != 0);
 
         /// <summary>
         /// The counters it enters the battlefield with, from the face that's up:
@@ -404,7 +447,7 @@ namespace BreakersOfE.Playtest
             StarPower = StarPower, StarToughness = StarToughness,
             Attacking = Attacking, AttackTarget = AttackTarget, Blocking = Blocking, BlockOrder = BlockOrder, ExileIfDies = ExileIfDies, DealtCombat = DealtCombat,
             Tapped = Tapped, BackUp = BackUp, FaceDown = FaceDown, Flipped = Flipped, Damage = Damage, StackOrder = StackOrder,
-            AttachedTo = AttachedTo, MergedInto = MergedInto, PendingTarget = PendingTarget, PendingMutate = PendingMutate, PendingOnTop = PendingOnTop, PendingTapped = PendingTapped, ChosenX = ChosenX, GiftPromised = GiftPromised, CastFrom = CastFrom, AbilityOf = AbilityOf, NotLegendary = NotLegendary, CostsPaid = CostsPaid, SacPower = SacPower, SacToughness = SacToughness, ColorNow = ColorNow, PlayableTurn = PlayableTurn, Animated = Animated, OwnerSeat = OwnerSeat, NoSickness = NoSickness, AttachedPower = AttachedPower, AttachedToughness = AttachedToughness,
+            AttachedTo = AttachedTo, MergedInto = MergedInto, PendingTarget = PendingTarget, PendingMutate = PendingMutate, PendingOnTop = PendingOnTop, PendingTapped = PendingTapped, ChosenX = ChosenX, GiftPromised = GiftPromised, CastFrom = CastFrom, AbilityOf = AbilityOf, NotLegendary = NotLegendary, CostsPaid = CostsPaid, SacPower = SacPower, SacToughness = SacToughness, ColorNow = ColorNow, PlayableTurn = PlayableTurn, Animated = Animated, OwnerSeat = OwnerSeat, NoSickness = NoSickness, AttachedPower = AttachedPower, AttachedToughness = AttachedToughness, StaticPower = StaticPower, StaticToughness = StaticToughness, ExiledWith = ExiledWith, StaticFrom = new List<string>(StaticFrom), Gained = Gained, ChosenName = ChosenName, ChosenColor = ChosenColor, Madness = Madness, StaticLegendary = StaticLegendary, StaticLostAll = StaticLostAll, StaticBase = StaticBase,
             Counters = new Dictionary<string, int>(Counters, StringComparer.OrdinalIgnoreCase),
             X = X, Y = Y,
         };

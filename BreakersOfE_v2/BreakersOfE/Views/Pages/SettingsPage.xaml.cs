@@ -91,6 +91,7 @@ namespace BreakersOfE.Views.Pages
                 }).IsChecked = true;
                 ShowThemeNote();
                 ShowCustom();
+                ShowHiddenSets();
             }
             finally
             {
@@ -333,6 +334,29 @@ namespace BreakersOfE.Views.Pages
         }
 
         /// <summary>Restart Tour: on again at startup, and shown now (from the Card Pool).</summary>
+        // ── Hidden sets ────────────────────────────────────────────────
+        private void ShowHiddenSets()
+        {
+            int n = HiddenSets.Count;
+            HiddenSetsText.Text = n == 0 ? "Nothing hidden." : $"{n:N0} set{(n == 1 ? "" : "s")} hidden (a release's Commander decks, promos and tokens are sets of their own).";
+            BtnShowAllSets.IsEnabled = n > 0;
+        }
+
+        private void BtnHiddenSets_Click(object sender, RoutedEventArgs e)
+        {
+            Dialogs.HiddenSetsWindow.Open(Window.GetWindow(this));
+            ShowHiddenSets();
+        }
+
+        private void BtnShowAllSets_Click(object sender, RoutedEventArgs e)
+        {
+            if (System.Windows.MessageBox.Show(Window.GetWindow(this),
+                    $"Show all {HiddenSets.Count:N0} hidden sets again?", "Hidden Sets",
+                    MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+            HiddenSets.Replace(Array.Empty<string>());
+            ShowHiddenSets();
+        }
+
         private void BtnRestartTour_Click(object sender, RoutedEventArgs e) =>
             (Application.Current.MainWindow as MainWindow)?.StartTour(goHome: true);
 

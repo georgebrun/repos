@@ -73,9 +73,9 @@ namespace BreakersOfE.Views.Pages
         private void SyncFilterPanel(bool force = false)
         {
             bool panelOpen = BtnFilters.IsChecked == true;
-            if (force || !ReferenceEquals(_panelRowsFor, _vm.AllRows))
+            if (force || !ReferenceEquals(_panelRowsFor, _vm.VisibleRows))
             {
-                _panelRowsFor = _vm.AllRows;
+                _panelRowsFor = _vm.VisibleRows;
                 BuildSortOptions();
                 _panelOptionsStale = true;
             }
@@ -141,7 +141,7 @@ namespace BreakersOfE.Views.Pages
         {
             // The table changed under the panel (rows still loading, or a set
             // opened): show that table's settings instead of applying old ones.
-            if (!ReferenceEquals(_panelFiltersFor, _vm.Filters) || !ReferenceEquals(_panelRowsFor, _vm.AllRows) ||
+            if (!ReferenceEquals(_panelFiltersFor, _vm.Filters) || !ReferenceEquals(_panelRowsFor, _vm.VisibleRows) ||
                 _panelVersion != _vm.Filters.Version)
             {
                 SyncFilterPanel(force: true);
@@ -249,7 +249,7 @@ namespace BreakersOfE.Views.Pages
         // ── The lists for this table ───────────────────────────────────
         private FilterPanelOptions BuildPanelOptions()
         {
-            var rows = _vm.AllRows;
+            var rows = _vm.VisibleRows;      // hidden sets aren't offered in the lists
             var sample = rows.FirstOrDefault(r => r != null);
             var kind = KindOf(_currentTag);
 

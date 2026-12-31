@@ -98,10 +98,11 @@ namespace BreakersOfE.Views.Playtest
                     {
                         list.Remove(r);
                         var rem = r;
-                        Dispatcher.BeginInvoke(new Action(() => { if (_game.FindAny(rem.Card.Id) is { } live) UseAbility(live, now); }),
+                        Dispatcher.BeginInvoke(new Action(() => { if (_game.FindAny(rem.Card.Id) is { } live) AsSeat(live.Seat, () => UseAbility(live, now)); }),
                                                System.Windows.Threading.DispatcherPriority.Background);
                     }
                 _reminders.AddRange(list);
+                _raisedLately.AddRange(list);                              // kept when the step changes (a draw trigger during Next Turn)
                 RenderReminders();
             };
             _gameOverSeen = "";
@@ -144,6 +145,13 @@ namespace BreakersOfE.Views.Playtest
             if (LogList.Items.Count > 0) LogList.ScrollIntoView(LogList.Items[^1]);
             _game.ManaEmpties = S.ManaEmpties;
             _game.Changed += Render;
+            // A yes/no the table can't answer for you (a land's "you may pay 2 life. If you don't, it enters tapped").
+            _game.Ask = (card, question) => MessageBox.Show(this, question, card.ShownName, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+            _game.Choose = (card, question, choices) =>
+            {
+                var dlg = new ChoiceWindow(this, card.ShownName, question, choices);
+                return dlg.ShowDialog() == true ? dlg.Chosen : null;
+            };
             _hoverId = _selectedId = _lastPlayedId = 0;
             _discardDown = 0; _discardWhy = ""; _discardMust = false;
             _handScroll = 0;
@@ -690,7 +698,7 @@ namespace BreakersOfE.Views.Playtest
         /// </summary>
         private Ability? MustDo(Reminder r)
         {
-            if (S.UseAbilities != AbilityUse.Do || r.Card.Seat != Me.Index) return null;
+            if (S.UseAbilities != AbilityUse.Do) return null;           // either player's: it's done as that player's (AsSeat)
             // An "if" the table already checked before raising it (Loyal Warhound's "if an opponent controls more lands than you",
             // landfall's "if you control seven or more lands", eminence) doesn't make it a choice: it must happen.
             string must = System.Text.RegularExpressions.Regex.Replace(r.Text,
@@ -852,7 +860,7 @@ namespace BreakersOfE.Views.Playtest
                 MulliganButtons.Visibility = Visibility.Visible;
                 BtnKeep.Visibility = BtnMulligan.Visibility = Visibility.Collapsed;
                 // A discard an effect asks for has no Skip: the cards have to go. "Up to": Done when you've picked.
-                // The end of turn keeps Skip (Reliquary Tower, Thought Vessel: no maximum hand size).
+                // The end of turn keeps Skip (a card that gives no maximum hand size).
                 BtnSkipDiscard.Visibility = _discardMust ? Visibility.Collapsed : Visibility.Visible;
                 if (_discardWhy.Length > 0 && !_discardMust) { BtnSkipDiscard.Content = "Done"; BtnSkipDiscard.ToolTip = "Keep the rest of your hand"; }
                 MulliganTitle.Text = _discardWhy.Length > 0 ? _discardWhy

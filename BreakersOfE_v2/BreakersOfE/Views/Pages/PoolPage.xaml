@@ -161,6 +161,11 @@
                         Visibility="Collapsed"
                         Click="BtnSetCompletion_Click"
                         ToolTip="How much of each set you own (by printing)"/>
+                    <Button x:Name="BtnHiddenSets" Content="Hidden: Shown"
+                        Padding="10,4" Margin="0,0,8,0"
+                        Visibility="Collapsed"
+                        Click="BtnHiddenSets_Click"
+                        ToolTip="Hidden sets (Settings → Hidden sets; right-click a tile to hide or show it): greyed in a Hidden section at the end, or left off this page"/>
                     <Button x:Name="BtnEditionOrder" Content="Edition: Chrono"
                         Padding="10,4" Margin="0,0,8,0"
                         Click="BtnEditionOrder_Click"
@@ -563,7 +568,8 @@
                                         <Border Width="300" Height="88" Margin="4" CornerRadius="8"
                                             BorderThickness="2" Cursor="Hand"
                                             ToolTip="{Binding ToolTipText}"
-                                            MouseLeftButtonDown="SetTile_MouseLeftButtonDown">
+                                            MouseLeftButtonDown="SetTile_MouseLeftButtonDown"
+                                            MouseRightButtonUp="SetTile_MouseRightButtonUp">
                                             <Border.Style>
                                                 <Style TargetType="Border">
                                                     <Setter Property="Background" Value="{DynamicResource BoePanelBrush}"/>
@@ -574,6 +580,10 @@
                                                         </Trigger>
                                                         <DataTrigger Binding="{Binding IsHighlighted}" Value="True">
                                                             <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
+                                                        </DataTrigger>
+                                                        <!-- Settings → Hidden sets: greyed -->
+                                                        <DataTrigger Binding="{Binding IsHidden}" Value="True">
+                                                            <Setter Property="Opacity" Value="0.4"/>
                                                         </DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
@@ -591,7 +601,18 @@
                                                         Margin="0,0,10,0">
                                                     <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold"
                                                            TextTrimming="CharacterEllipsis"
-                                                           Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                                                           Foreground="{DynamicResource TextFillColorPrimaryBrush}">
+                                                        <!-- room for "Hidden" / "Some hidden" in the corner -->
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding HasHiddenText}" Value="True">
+                                                                        <Setter Property="Margin" Value="0,0,72,0"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
                                                     <TextBlock Text="{Binding Summary}" FontSize="12" Margin="0,3,0,0"
                                                            TextTrimming="CharacterEllipsis"
                                                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
@@ -604,6 +625,11 @@
                                                     <ProgressBar Height="4" Margin="0,6,0,0" Maximum="100"
                                                              Value="{Binding CompletionPercent, Mode=OneWay}"/>
                                                 </StackPanel>
+                                                <!-- Settings → Hidden sets: "Hidden" / "Some hidden" -->
+                                                <TextBlock Grid.Column="1" Text="{Binding HiddenText}" FontSize="11" FontStyle="Italic"
+                                                           HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,10,0"
+                                                           Visibility="{Binding HasHiddenText, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                                             </Grid>
                                         </Border>
                                     </DataTemplate>
@@ -740,6 +766,15 @@
                 <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                     <ui:ProgressRing IsIndeterminate="True" Width="48" Height="48"/>
                     <TextBlock Text="Loading pool…" Margin="0,12,0,0" HorizontalAlignment="Center"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                </StackPanel>
+            </Border>
+
+            <!-- "Still working" note: set tiles building, a big gallery laying out -->
+            <Border Grid.Row="1" x:Name="BusyOverlay" Background="#40000000" Visibility="Collapsed">
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                    <ui:ProgressRing IsIndeterminate="True" Width="48" Height="48"/>
+                    <TextBlock x:Name="BusyText" Margin="0,12,0,0" HorizontalAlignment="Center"
                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                 </StackPanel>
             </Border>

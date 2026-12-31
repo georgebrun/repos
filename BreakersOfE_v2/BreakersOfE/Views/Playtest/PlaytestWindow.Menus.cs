@@ -28,8 +28,31 @@ namespace BreakersOfE.Views.Playtest
             return mi;
         }
 
-        private static void Open(ContextMenu menu, FrameworkElement target)
+        /// <summary>The card menu that's open (null: none): the fan of a card with things attached stays out while it is.</summary>
+        private ContextMenu? _openMenu;
+
+        private void Open(ContextMenu menu, FrameworkElement target)
         {
+            // A card in the fan (one with things attached): the fan is redrawn under the mouse, so the menu goes by the mouse instead
+            // (tied to a fanned picture, it would close as soon as that picture is replaced).
+            if (target.IsDescendantOf(FanLayer))
+            {
+                menu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+                target = Root;
+            }
+            _openMenu = menu;
+            menu.Closed += (_, _) =>
+            {
+                if (_openMenu == menu) _openMenu = null;
+                // The mouse may have left the fan while the menu was open: fold it once things settle.
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (_fanHostId == 0 || _openMenu != null) return;
+                    if (FanLayer.Children.Count > 0 && FanLayer.Children[0] is UIElement f && f.IsMouseOver) return;
+                    _fanHostId = 0;
+                    Render();
+                }), System.Windows.Threading.DispatcherPriority.Input);
+            };
             menu.PlacementTarget = target;
             menu.IsOpen = true;
         }
@@ -135,6 +158,13 @@ namespace BreakersOfE.Views.Playtest
                             m.Items.Add(Item(use.Label.Replace("~", c.ShownName), () => UseAbility(c, use)));
                         }
                         if (Game.ExileAbilities(c).Count > 0) m.Items.Add(new Separator());
+                    }
+                    // Marked playable this turn from exile or the graveyard: Play, as from the hand (Enter does it too).
+                    if (zone is Zone.Exile or Zone.Graveyard && c.Seat == Me.Index && c.PlayableTurn == _game.Turn)
+                    {
+                        m.Items.Add(Item("Play", () => PlayCard(c), "Enter"));
+                        if (!c.IsInstantOrSorceryNow) m.Items.Add(Item("Play Tapped", () => PlayCard(c, tapped: true)));
+                        m.Items.Add(new Separator());
                     }
                     m.Items.Add(Item($"Look Through the {Game.ZoneWord(zone)}…", () => OpenBrowser(zone)));
                     m.Items.Add(new Separator());
@@ -268,7 +298,7 @@ namespace BreakersOfE.Views.Playtest
                 {
                     AbilityMenu = AbilitiesMenu,                   // a graveyard card's "Exile ~ from your graveyard:", a hand card's cycling
                     // "Battlefield": put there as it is (searching for a card that goes onto the battlefield), not cast.
-                    PutOnBattlefield = c => { var at = SpotFor(c); _game.Move(c, Zone.Battlefield, Place.Top, at.X, at.Y); },   // a basic land onto its pile; anything else the next free spot in its lane, on its owner's side
+                    PutOnBattlefield = c => PutStraightOn(c),        // as it is (a Mirror Image still asks what it copies)
                 }.Show();
                 return;
             }
@@ -436,6 +466,10 @@ namespace BreakersOfE.Views.Playtest
         }
 
         private void BtnHelp_Click(object sender, RoutedEventArgs e) => HelpWindow.Open("playtest");
+
+        /// <summary>🐞 Report: an issue written up for GitHub, with this game's log.</summary>
+        private void BtnReport_Click(object sender, RoutedEventArgs e) =>
+            ReportProblemWindow.Open(this, $"Playtest table · {Me.DeckName}", _game.Log.ToList(), playtest: true);
 
         // ── Full screen ──────────────────────────────────────────────────
         private bool _full;

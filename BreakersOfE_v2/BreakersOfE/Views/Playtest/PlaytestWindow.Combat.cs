@@ -73,8 +73,27 @@ namespace BreakersOfE.Views.Playtest
                 CombatButtons.Children.Add(CombatButton(_attackPick.Count > 0 ? $"Declare Attackers ({_attackPick.Count})" : "Declare Attackers", () =>
                 {
                     var list = _attackPick.Select(kv => (kv.Key, kv.Value)).ToList();
+                    // "~ attacks each combat if able", "Other Goblin creatures you control attack each combat if able": one left out asks first.
+                    if (_game.MustAttackLeftOut(Me, list.Select(p => p.Key).ToList()) is { Count: > 0 } must &&
+                        System.Windows.MessageBox.Show(this, string.Join("\n", must) + "\n\nDeclare these attackers anyway?", "Attacks Each Combat",
+                                                       MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                        return;
+                    // "Creatures can't attack you unless their controller pays {2} for each creature …" (an attack tax): pay it, or don't attack.
+                    var tax = _game.AttackTax(Me, list);
+                    int undoMark = _game.UndoMark;
+                    if (tax.Total > 0 && tax.Source != null)
+                    {
+                        var (sources, unusable) = PaySources(null, 0);
+                        var pay = new ManaPayDialog(this, tax.Source, false, 0, new Dictionary<string, int>(Me.Mana), sources, "{" + tax.Total + "}",
+                                                    "Pay to attack (" + string.Join(", ", tax.Why) + ")", unusable: unusable);
+                        pay.ShowDialog();
+                        if (pay.Result == ManaPayDialog.Outcome.Cancel) return;                    // not attacking: the picks stay
+                        if (pay.Result == ManaPayDialog.Outcome.Pay) _game.PayMana(Me, pay.Cost, pay.Taps, "to attack");
+                        else _game.Note($"Attacking costs {{{tax.Total}}} ({string.Join(", ", tax.Why)}): yours to pay.");
+                    }
                     _attackPick.Clear();
                     _game.DeclareAttackers(Me, list);
+                    if (tax.Total > 0) _game.JoinUndoSince(undoMark);
                 }, enabled: _attackPick.Count > 0));
                 CombatButtons.Children.Add(CombatButton("No Attack", NextStep, tip: "On to the second main phase"));
                 return;

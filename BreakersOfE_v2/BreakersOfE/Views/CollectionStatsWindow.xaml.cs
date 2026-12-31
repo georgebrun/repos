@@ -60,7 +60,8 @@ namespace BreakersOfE.Views
                                  ?? System.Windows.Media.Brushes.DodgerBlue,
                         Values = points.Select(p => (decimal?)p.Value).ToList(),
                     },
-                });
+                },
+                points.Select(p => p.Date).ToList());       // spaced by date
 
             var first = points[0];
             var last = points[^1];

@@ -36,6 +36,10 @@ namespace BreakersOfE.Views
             // Land on the start page chosen in Settings (the main Cards pool by default).
             Loaded += (_, _) =>
             {
+                // Open maximized. Set here, once the window is up, not in the XAML: set there, the Fluent window
+                // only took the screen's size and stayed "Normal" (Restore button missing, could be dragged).
+                // Restore goes back to 1400 × 900, centred.
+                WindowState = WindowState.Maximized;
                 OpenStartPage();
                 ShowUpdateReminder();
                 // The data folder from Settings couldn't be used (drive not connected …): say so now,
@@ -102,6 +106,9 @@ namespace BreakersOfE.Views
 
         /// <summary>Help (pane footer): its own window, on the topic it showed last.</summary>
         private void BtnHelp_Click(object sender, RoutedEventArgs e) => HelpWindow.Open();
+
+        /// <summary>Report a Problem (pane footer): an issue written up for GitHub.</summary>
+        private void BtnReport_Click(object sender, RoutedEventArgs e) => ReportProblemWindow.Open(this, "");
 
         /// <summary>Settings (pane footer).</summary>
         private void BtnSettings_Click(object sender, RoutedEventArgs e) =>

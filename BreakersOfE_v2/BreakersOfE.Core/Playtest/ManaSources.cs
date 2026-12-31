@@ -275,6 +275,18 @@ namespace BreakersOfE.Playtest
                         if (fits) { x.Copies++; hit = true; }
                     }
                 }
+                // "Whenever a Mountain is tapped for mana, its controller adds an additional {R}".
+                if (c.IsLandNow)
+                {
+                    var more = Regex.Match(t, @"Whenever an? (land|basic land|Forest|Plains|Island|Swamp|Mountain) is tapped for mana, its controller adds an additional ((?:\{[WUBRGC]\})+)", RegexOptions.IgnoreCase);
+                    if (more.Success)
+                    {
+                        string kind = more.Groups[1].Value;
+                        bool fits = kind.Equals("land", StringComparison.OrdinalIgnoreCase) || (kind.Equals("basic land", StringComparison.OrdinalIgnoreCase) ? c.IsBasicLand
+                                    : c.FaceType(c.BackUp ? 1 : 0).Contains(kind, StringComparison.OrdinalIgnoreCase));
+                        if (fits) { x.Fixed += string.Concat(Sym.Matches(more.Groups[2].Value).Select(g => g.Groups[1].Value)); hit = true; }
+                    }
+                }
                 if (hit && !x.Because.Contains(o.ShownName)) x.Because.Add(o.ShownName);
             }
             foreach (var a in owner.Battlefield.Where(o => o.AttachedTo == c.Id))

@@ -10,6 +10,9 @@
 - **Language** and **Condition** for new cards (English and Near Mint to start).
 - **Trade %**: the share of market price a shop pays in trade credit (70% to start), used for the Trade Binder's Trade Value.
 
+## Hidden sets
+- **Choose Hidden Sets…**: sets you'll never collect, left out of the Card Pool's lists and searches (your own cards always show). **Show All Sets** hides nothing. See [[hidden-sets]].
+
 ## Card pictures
 - **Keep pictures of my cards** keeps the pictures of your collection, Trade Binder, Want List and deck cards, so they show offline.
 - **Also keep every picture I look at** keeps the pool's too (more space).

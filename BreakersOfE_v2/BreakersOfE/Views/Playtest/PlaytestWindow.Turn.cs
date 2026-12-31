@@ -72,13 +72,17 @@ namespace BreakersOfE.Views.Playtest
 
         // ── Reminders ────────────────────────────────────────────────────
         private List<Reminder> _reminders = new();
+        /// <summary>Triggers raised since the step last changed: they stay when the step's own reminders come up.</summary>
+        private readonly List<Reminder> _raisedLately = new();
 
         /// <summary>The "at the beginning of …" lines for the steps just entered (reminders only: your call).</summary>
         private void ShowReminders()
         {
             if (_game.SuspendReady.Count > 0) Dispatcher.BeginInvoke(new Action(AskSuspended), System.Windows.Threading.DispatcherPriority.Background);
             if (_game.EndStepDue.Count > 0) Dispatcher.BeginInvoke(new Action(AskEndStep), System.Windows.Threading.DispatcherPriority.Background);
-            _reminders = S.ShowReminders ? Reminders.For(_game.Seats, _game.ActiveSeat, _game.LastPassed) : new List<Reminder>();
+            var raised = _reminders.Where(r => _raisedLately.Contains(r)).ToList();   // a trigger as the turn changed (Sheoldred as you draw): not put away
+            _raisedLately.Clear();
+            _reminders = S.ShowReminders ? Reminders.For(_game.Seats, _game.LastPassedBy) : new List<Reminder>();
             // The upkeep's triggers are asked in the upkeep window (one at a time), not in the reminder bar.
             if (_game.UpkeepDue.Count > 0)
             {
@@ -88,6 +92,7 @@ namespace BreakersOfE.Views.Playtest
             }
             foreach (var r in _reminders)
                 _game.Note($"Reminder ({Game.PhaseName(r.Phase)}): {r.Card.ShownName}: {r.Text}");
+            _reminders.AddRange(raised);                                  // already in the log
             RenderReminders();
         }
 
@@ -266,7 +271,7 @@ namespace BreakersOfE.Views.Playtest
                 DockPanel.SetDock(x, Dock.Right);
                 row.Children.Add(x);
                 // One the table can carry out ("…, you may create Boo, a legendary 1/1 red Hamster"): Do it.
-                if ((rem.Card.Seat == _game.ActiveSeat || rem.Card.Seat == Me.Index) && Reminders.Doable(rem) is { } doIt)
+                if (Reminders.Doable(rem) is { } doIt)
                 {
                     var go = new Button
                     {
@@ -278,7 +283,9 @@ namespace BreakersOfE.Views.Playtest
                     {
                         _reminders.Remove(rem);
                         RenderReminders();
-                        if (_game.FindAny(rem.Card.Id) is { } live) UseAbility(live, doIt);
+                        if (_game.FindAny(rem.Card.Id) is not { } live) return;
+                        if (live.Seat != Me.Index) SwitchTo(live.Seat, cover: false, "");   // the other player's card: done from their side
+                        UseAbility(live, doIt);
                     };
                     DockPanel.SetDock(go, Dock.Right);
                     row.Children.Add(go);
@@ -334,11 +341,14 @@ namespace BreakersOfE.Views.Playtest
 
         private void ResolveAll_Click(object sender, RoutedEventArgs e)
         {
-            // One at a time: a spell that asks (its mode, its target) stops there, and you carry on after.
+            // One at a time: a spell that asks (its mode, its target) stops there, and so does anything that leaves the table waiting
+            // for a click (a target, a discard); two "each opponent loses 1 life" triggers both go.
             for (int i = 0; i < 200 && _game.StackTopFirst().FirstOrDefault() is { } top; i++)
             {
-                if (AsksOnResolve(top)) { ResolveCard(top); return; }
+                bool asks = !top.IsAbilityItem && AsksOnResolve(top);
                 ResolveCard(top);
+                if (asks || _pick != null || _pendingAbility != null || _discardDown > 0) return;
+                if (_game.StackTopFirst().FirstOrDefault()?.Id == top.Id) return;      // it didn't leave the stack: don't go round again
             }
         }
 

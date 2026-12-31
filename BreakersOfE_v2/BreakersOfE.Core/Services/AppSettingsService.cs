@@ -78,6 +78,17 @@ namespace BreakersOfE.Services
         /// <summary>Suggested Tokens: offer your two-sided tokens before your single-sided ones (the window's Prefer choice).</summary>
         public bool PreferTwoSidedTokens { get; set; }
 
+        /// <summary>
+        /// Settings → Hidden sets: set codes (any table: cards, tokens, art
+        /// series …) left out of the Card Pool's tables and searches and the
+        /// Edit pages' card lists. Still in the database; your collection
+        /// and decks show every card you have. See <see cref="HiddenSets"/>.
+        /// </summary>
+        public System.Collections.Generic.List<string> HiddenSets { get; set; } = new();
+
+        /// <summary>The Sets page shows hidden sets (greyed). Off: they're left off the page.</summary>
+        public bool SetsShowHidden { get; set; } = true;
+
         /// <summary>Remind to Update Database after this many days (0 = never).</summary>
         public int UpdateReminderDays { get; set; } = 14;
 
@@ -142,6 +153,8 @@ namespace BreakersOfE.Services
                     s.UpdateReminderDays = Math.Clamp(s.UpdateReminderDays, 0, 365);
                     s.Theme = ThemeService.Parse(s.Theme).ToString();
                     s.Presets = ColorPreset.Clean(s.Presets);
+                    s.HiddenSets = (s.HiddenSets ?? new()).Where(c => !string.IsNullOrWhiteSpace(c))
+                                   .Select(c => c.Trim().ToLowerInvariant()).Distinct().ToList();
                     s.CustomPreset = s.ActivePreset().Name;
                     return s;
                 }

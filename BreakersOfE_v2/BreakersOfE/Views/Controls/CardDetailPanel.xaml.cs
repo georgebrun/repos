@@ -23,6 +23,7 @@ namespace BreakersOfE.Views.Controls
         public CardDetailPanel()
         {
             InitializeComponent();
+            Clear();                                // no card yet: the hint
         }
 
         private string Get(string prop) => CardDetailText.Get(_card, prop);
@@ -34,6 +35,8 @@ namespace BreakersOfE.Views.Controls
             _showingBack = false;
             BtnShowBackFace.Content = CardDetailText.ShowBack;
             if (card == null) { Clear(); return; }
+            EmptyHint.Visibility = Visibility.Collapsed;
+            DetailScroll.Visibility = Visibility.Visible;
 
             DetailSet.Text = $"{Get("SetName")} ({Get("SetCode")})";
             DetailCollectorNumber.Text = Get("CollectorNumber");
@@ -212,6 +215,8 @@ namespace BreakersOfE.Views.Controls
             DetailSalt.Text = "";
             DetailManaCost.Items.Clear();
             BtnShowBackFace.Visibility = Visibility.Collapsed;
+            DetailScroll.Visibility = Visibility.Collapsed;
+            EmptyHint.Visibility = Visibility.Visible;
         }
     }
 }

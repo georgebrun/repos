@@ -192,6 +192,12 @@ namespace BreakersOfE.Views.Playtest
                 mi.Click += (_, _) => { act(); RefocusFind(); };
                 m.Items.Add(mi);
             }
+            // Marked playable this turn (a card that lets it be played from exile or the graveyard): played the way a hand card is.
+            if (_zone is Zone.Exile or Zone.Graveyard && c.PlayableTurn == _game.Turn)
+            {
+                Add("Play", () => _play(c));
+                m.Items.Add(new Separator());
+            }
             if (_zone != Zone.Hand) Add("Hand", () => _game.Move(c, Zone.Hand));
             Add("Battlefield", () => { if (PutOnBattlefield != null) PutOnBattlefield(c); else _play(c); });
             if (_zone != Zone.Graveyard) Add("Graveyard", () => _game.Move(c, Zone.Graveyard));

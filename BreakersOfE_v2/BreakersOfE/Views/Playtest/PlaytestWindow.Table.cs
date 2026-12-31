@@ -121,7 +121,8 @@ namespace BreakersOfE.Views.Playtest
             for (int i = 0; i < n; i++)
             {
                 var c = held[i];
-                bool fromExile = c.PlayableTurn == _game.Turn && Me.ZoneOf(c) == Zone.Exile;
+                bool fromTop = Me.ZoneOf(c) == Zone.Library;                   // the top of the library, playable ("you may cast … from the top of your library")
+                bool fromExile = c.PlayableTurn == _game.Turn && Me.ZoneOf(c) == Zone.Exile || fromTop;
                 double t = n == 1 ? 0 : (i - mid) / Math.Max(1, mid);          // -1 … 1 across the fan
                 double left = _handStart + i * step;
                 bool lifted = c.Id == liftId;
@@ -152,7 +153,8 @@ namespace BreakersOfE.Views.Playtest
                 {
                     // Marked: a gold frame and a tag. Drag it onto the table to play it (its cost is paid as usual).
                     var tagged = new Grid { Width = v.Width, Height = v.Height, RenderTransform = v.RenderTransform, Effect = v.Effect,
-                                            ToolTip = $"{c.ShownName}: playable this turn (exiled). Drag it onto the table to play it; its cost is paid as usual. Not played by the end of the turn, it stays in exile." };
+                                            ToolTip = fromTop ? $"{c.ShownName}: the top card of your library, playable now. Drag it onto the table to play it; its cost is paid as usual."
+                                                              : $"{c.ShownName}: playable this turn (exiled). Drag it onto the table to play it; its cost is paid as usual. Not played by the end of the turn, it stays in exile." };
                     Canvas.SetLeft(tagged, Canvas.GetLeft(v));
                     Canvas.SetTop(tagged, Canvas.GetTop(v));
                     Panel.SetZIndex(tagged, Panel.GetZIndex(v));
@@ -164,11 +166,11 @@ namespace BreakersOfE.Views.Playtest
                     {
                         Background = new SolidColorBrush(Color.FromRgb(0xE8, 0xB8, 0x30)), CornerRadius = new CornerRadius(3), Padding = new Thickness(5, 1, 5, 1),
                         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 6, 0, 0), IsHitTestVisible = false,
-                        Child = new TextBlock { Text = "PLAYABLE THIS TURN", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = Brushes.Black },
+                        Child = new TextBlock { Text = fromTop ? "TOP OF LIBRARY" : "PLAYABLE THIS TURN", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = Brushes.Black },
                     });
                     v = tagged;
                 }
-                Hook(v, c, fromExile ? Zone.Exile : Zone.Hand);
+                Hook(v, c, fromTop ? Zone.Hand : fromExile ? Zone.Exile : Zone.Hand);
                 HandArea.Children.Add(v);
             }
         }
@@ -187,12 +189,12 @@ namespace BreakersOfE.Views.Playtest
         }
 
         /// <summary>The cards along the hand: the hand, then the exiled cards you may play this turn (marked).</summary>
-        private List<GameCard> HeldCards() => Me.Hand.Concat(_game.PlayableFromExile(Me)).ToList();
+        private List<GameCard> HeldCards() => Me.Hand.Concat(_game.PlayableFromExile(Me)).Concat(_game.PlayableFromTop(Me)).ToList();
 
         /// <summary>The mouse left the hand: the lifted card goes back into the fan (a selected one stays up).</summary>
         private void HandRow_MouseLeave(object sender, MouseEventArgs e)
         {
-            if (_drag?.Started == true || Find(_hoverId) is not { } held || (Me.ZoneOf(held) != Zone.Hand && held.PlayableTurn != _game.Turn)) return;
+            if (_drag?.Started == true || Find(_hoverId) is not { } held || (Me.ZoneOf(held) != Zone.Hand && held.PlayableTurn != _game.Turn && Me.ZoneOf(held) != Zone.Library)) return;
             if (HandRow.IsMouseOver) return;
             _hoverId = 0;
             QueueHandRender();

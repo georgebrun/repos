@@ -102,6 +102,24 @@ namespace BreakersOfE.Views.Playtest
             SwitchTo(other.Index, cover: false, "");
         }
 
+        /// <summary>
+        /// Do something as that seat's player without turning the table for good: their trigger that must happen (their Sheoldred
+        /// as you draw on your turn) is done as theirs. If it ends up waiting for their click (a target), the table stays turned to them.
+        /// </summary>
+        private void AsSeat(int seat, Action act)
+        {
+            if (seat == Me.Index || seat < 0 || seat >= _game.Seats.Count) { act(); return; }
+            int keep = _viewSeat;
+            _viewSeat = seat;
+            try { act(); }
+            finally
+            {
+                _viewSeat = keep;
+                if (_pick != null || _pendingAbility != null) SwitchTo(seat, cover: false, "");
+                else Render();
+            }
+        }
+
         /// <summary>Sit at this seat's side of the table; with <paramref name="cover"/> and Pass the Screen on, cover the table until Ready.</summary>
         private void SwitchTo(int seat, bool cover, string title)
         {

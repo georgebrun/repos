@@ -112,6 +112,7 @@ namespace BreakersOfE.Views.Pages
             // Header buttons: Edition sort only matters in the grid; the
             // browsers use none of the card-view buttons.
             bool cardView = !IsBrowser(mode);
+            ShowCardPanel(cardView);
             BtnClearFilters.Visibility = cardView ? Visibility.Visible : Visibility.Collapsed;
             // Edit tables: their own Grid / Gallery button.
             BtnViewMode.Visibility = cardView && _embeddedGallery != null && !_fixedGallery ? Visibility.Visible : Visibility.Collapsed;
@@ -124,6 +125,7 @@ namespace BreakersOfE.Views.Pages
             BtnEditionOrder.Visibility = mode == PoolViewMode.Grid ? Visibility.Visible : Visibility.Collapsed;
             BtnColumns.Visibility = mode == PoolViewMode.Grid ? Visibility.Visible : Visibility.Collapsed;
             BtnSetCompletion.Visibility = mode == PoolViewMode.Sets ? Visibility.Visible : Visibility.Collapsed;
+            BtnHiddenSets.Visibility = mode == PoolViewMode.Sets ? Visibility.Visible : Visibility.Collapsed;
             BtnStatistics.Visibility = cardView && (_currentTag == Services.CollectionEditService.CardsTable || _currentTag == DeckTableTag)
                 ? Visibility.Visible : Visibility.Collapsed;
             BtnPhone.Visibility = cardView && IsPhoneListTable ? Visibility.Visible : Visibility.Collapsed;
@@ -160,9 +162,12 @@ namespace BreakersOfE.Views.Pages
                 switch (mode)
                 {
                     case PoolViewMode.Gallery:
-                        Gallery.Show(GridOrder(), selected);
-                        Gallery.SelectCards(PoolGrid.SelectedItems.Cast<object>());   // several on Edit pages
-                        if (selected != null) Gallery.ScrollToCard(selected, toTop: true);
+                        ShowGalleryBusy(() =>
+                        {
+                            Gallery.Show(GridOrder(), selected);
+                            Gallery.SelectCards(PoolGrid.SelectedItems.Cast<object>());   // several on Edit pages
+                            if (selected != null) Gallery.ScrollToCard(selected, toTop: true);
+                        });
                         break;
                     case PoolViewMode.Grid:
                         // (several selected in the gallery stay selected)
@@ -173,12 +178,7 @@ namespace BreakersOfE.Views.Pages
                         // Still loading (the rows on hand may be the table we came from,
                         // e.g. a release's tokens): OnItemsChanged builds the tiles.
                         if (_vm.AllRows.Count == 0 || _vm.IsLoading || _currentTag != "Cards") break;
-                        BuildSetTilesIfNeeded();
-                        RebuildSetRows();
-                        _vm.Title = SetsTitle();
-                        _vm.StatusText = SetsStatus();
-                        UpdateBackButton();
-                        if (SetList.Items.Count > 0) SetList.ScrollIntoView(SetList.Items[0]);
+                        ShowSetTiles(scrollToTop: true);
                         break;
                     case PoolViewMode.Decks:
                         RebuildDeckRows();
@@ -225,8 +225,44 @@ namespace BreakersOfE.Views.Pages
         private void RebuildGalleryIfVisible()
         {
             if (!_galleryMode) return;
-            Gallery.Show(GridOrder(), PoolGrid.SelectedItem);
-            Gallery.SelectCards(PoolGrid.SelectedItems.Cast<object>());
+            ShowGalleryBusy(() =>
+            {
+                Gallery.Show(GridOrder(), PoolGrid.SelectedItem);
+                Gallery.SelectCards(PoolGrid.SelectedItems.Cast<object>());
+            });
+        }
+
+        // ── "Still working" note (slower computers) ─────────────────────
+        private int _busyCount;
+
+        /// <summary>A note over the table ("Building the set list…") while a long job runs.</summary>
+        private void ShowBusy(string text)
+        {
+            _busyCount++;
+            BusyText.Text = text;
+            BusyOverlay.Visibility = Visibility.Visible;
+        }
+
+        private void HideBusy()
+        {
+            if (_busyCount > 0) _busyCount--;
+            if (_busyCount == 0) BusyOverlay.Visibility = Visibility.Collapsed;
+        }
+
+        /// <summary>
+        /// Laying out the gallery for a big table (the pool's 100,000 cards)
+        /// takes seconds: show "Laying out N cards…" first, let it draw, then do it.
+        /// </summary>
+        private void ShowGalleryBusy(Action show)
+        {
+            int n = _vm.Items is System.Collections.ICollection c ? c.Count : 0;
+            if (n < 5000) { show(); return; }
+            ShowBusy($"Laying out {n:N0} cards…");
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                try { show(); }
+                finally { HideBusy(); }
+            }), System.Windows.Threading.DispatcherPriority.Background);
         }
 
         /// <summary>The grid's cards in display order (sort + filters applied).</summary>

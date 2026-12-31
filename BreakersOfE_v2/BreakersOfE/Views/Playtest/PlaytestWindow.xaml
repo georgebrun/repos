@@ -89,6 +89,8 @@
                         ToolTip="Full screen (F11; Esc to leave)"/>
                 <Button x:Name="BtnSettings" Content="⚙ Table" Padding="10,4" Margin="0,0,6,0" Click="BtnSettings_Click"
                         ToolTip="The table's own settings: sleeves, card size, mulligan, life"/>
+                <Button Content="🐞 Report" Padding="10,4" Margin="0,0,6,0" Click="BtnReport_Click"
+                        ToolTip="A card the table gets wrong, or an idea? BoE writes it up for a GitHub issue, with this game's log"/>
                 <Button Content="?" Padding="10,4" Click="BtnHelp_Click" ToolTip="Help: the playtest table (F1)"/>
             </WrapPanel>
         </DockPanel>
